@@ -327,7 +327,8 @@ func (l *literals) find(text string) []mask {
 
 // redact replaces every occurrence of a secret in text with "REDACTED".
 func (l *literals) redact(text string) string {
-	return applyMasks(text, l.find(text), func(string) string { return redacted })
+	out, _ := applyMasks(text, l.find(text), func(string) string { return redacted })
+	return out
 }
 
 // redactContent returns content with every match replaced by
@@ -337,6 +338,13 @@ func (l *literals) redact(text string) string {
 // Secrets are also masked wherever else they occur verbatim, because the
 // library reports a secret only where a rule matched its surroundings.
 func redactContent(content string, res scanResult, lit *literals) string {
+	out, _ := redactContentSpans(content, res, lit)
+	return out
+}
+
+// redactContentSpans is redactContent that also returns what it replaced,
+// ordered by position.
+func redactContentSpans(content string, res scanResult, lit *literals) (string, []replacement) {
 	masks := make([]mask, 0, len(res.masks))
 	for _, m := range res.masks {
 		// Rules may match a trailing delimiter; keep the surrounding
@@ -369,11 +377,19 @@ func redactContent(content string, res scanResult, lit *literals) string {
 	})
 }
 
-// applyMasks returns text with the masked ranges replaced. Overlapping masks
-// become one replacement, named after the earliest and widest of them.
-func applyMasks(text string, masks []mask, label func(ruleID string) string) string {
+// replacement is a range of the original text and the placeholder that took
+// its place.
+type replacement struct {
+	span
+	label string
+}
+
+// applyMasks returns text with the masked ranges replaced, and the
+// replacements made in order. Overlapping masks become one replacement, named
+// after the earliest and widest of them.
+func applyMasks(text string, masks []mask, label func(ruleID string) string) (string, []replacement) {
 	if len(masks) == 0 {
-		return text
+		return text, nil
 	}
 	sort.SliceStable(masks, func(i, j int) bool {
 		if masks[i].start != masks[j].start {
@@ -384,18 +400,21 @@ func applyMasks(text string, masks []mask, label func(ruleID string) string) str
 
 	var b strings.Builder
 	b.Grow(len(text))
+	var reps []replacement
 	pos := 0
 	for i := 0; i < len(masks); {
 		m := masks[i]
 		for i++; i < len(masks) && masks[i].start < m.end; i++ {
 			m.end = max(m.end, masks[i].end)
 		}
+		l := label(m.rule)
 		b.WriteString(text[pos:m.start])
-		b.WriteString(label(m.rule))
+		b.WriteString(l)
+		reps = append(reps, replacement{m.span, l})
 		pos = m.end
 	}
 	b.WriteString(text[pos:])
-	return b.String()
+	return b.String(), reps
 }
 
 func isSpace(c byte) bool {

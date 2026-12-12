@@ -162,6 +162,8 @@ func (h *handler) routes() http.Handler {
 	mux.HandleFunc("GET /healthz", h.healthz)
 	mux.HandleFunc("GET /v1/rules", h.rules)
 	mux.HandleFunc("POST /v1/scan", h.scan)
+	// Kong's ai-sanitizer always posts to the root path.
+	mux.HandleFunc("POST /{$}", h.jsonrpc)
 	return h.accessLog(h.guardOrigin(mux))
 }
 
@@ -264,14 +266,13 @@ func (h *handler) scan(w http.ResponseWriter, r *http.Request) {
 
 	// Join the queue only once the request is fully read and validated: a
 	// client that sends its body slowly must not be able to hold a place.
-	select {
-	case h.admitted <- struct{}{}:
-		defer func() { <-h.admitted }()
-	default:
+	release, ok := h.admit()
+	if !ok {
 		w.Header().Set("Retry-After", "1")
 		writeError(w, http.StatusServiceUnavailable, "too many concurrent scans")
 		return
 	}
+	defer release()
 
 	ctx, cancel := context.WithTimeout(r.Context(), h.scanTimeout)
 	defer cancel()
@@ -305,6 +306,17 @@ func (h *handler) scan(w http.ResponseWriter, r *http.Request) {
 		Findings:        findings,
 		Count:           len(findings),
 	})
+}
+
+// admit takes a place among the requests that are scanning or waiting to
+// scan. It fails at once when there is none; call release when done.
+func (h *handler) admit() (release func(), ok bool) {
+	select {
+	case h.admitted <- struct{}{}:
+		return func() { <-h.admitted }, true
+	default:
+		return nil, false
+	}
 }
 
 // scanQueued waits for a scan slot and then scans content.

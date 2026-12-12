@@ -12,7 +12,7 @@ go run . -addr 127.0.0.1:9000  # アドレス変更
 | 設定 | 既定値 | 説明 |
 | --- | --- | --- |
 | `-addr` / `BETTERLEAKS_SERVER_ADDR` | `127.0.0.1:8080` | 待ち受けアドレス（フラグが優先） |
-| `-max-body-bytes` | `1048576`（1 MiB） | `POST /v1/scan` のボディ上限 |
+| `-max-body-bytes` | `1048576`（1 MiB） | `POST /v1/scan` と `POST /`（JSON-RPC）のボディ上限 |
 | `-max-concurrent-scans` | `2` | 同時に実行するスキャン数。超過分は待機する |
 | `-max-queued-scans` | `32` | 待機できるリクエスト数。超過分は 503（負の値で待機なし） |
 | `-scan-timeout` | `30s` | 1 回のスキャンの制限時間（待機時間を含む） |
@@ -147,6 +147,30 @@ curl -s -X POST http://127.0.0.1:8080/v1/scan \
 | 503 | 待機数の上限超過（`Retry-After` 付き）、スキャンのタイムアウト、リクエストのキャンセル |
 
 未定義のパス（404）と不正なメソッド（405）は `net/http` 標準のプレーンテキスト応答になる。
+
+### `POST /`（Kong ai-sanitizer 用 JSON-RPC）
+
+Kong AI Gateway の `ai-sanitizer` プラグインが外部の PII サービス（`kong/ai-pii-service`）を呼ぶときの JSON-RPC 2.0（method `llm.v1.sanitizePrompt`）を受け付ける。ai-sanitizer の送り先をこのサーバーに向けると、検出は betterleaks、リクエスト本文の書き換えは Kong が行う。
+
+```yaml
+plugins:
+  - name: ai-sanitizer
+    config:
+      host: betterleaks-server   # -allowed-hosts で許可しておく
+      port: 8080
+      scheme: http
+      anonymize: [credentials]
+      recover_redacted: false
+      skip_logging_sanitized_items: true
+```
+
+- 各メッセージの `sanitized_text` は、同じ本文を `POST /v1/scan` に送ったときの `redacted_content` と同一。
+- `params.anonymize`、`custom_patterns`、`options` は無視する。検出は常に betterleaks のルールで行う。
+- 応答に生のシークレットは含まない。`analyzer_results[].original_text` は常に `"REDACTED"` のため、Kong の `recover_redacted` は使えない（`false` にする）。
+- エラーも HTTP 200 で返し、JSON-RPC の `error` に入れる。`id` はリクエストの値をそのまま返す。
+- `Content-Type: application/json` が必須。`Host` / `Origin` の検証もほかのエンドポイントと同じく適用される。
+
+この JSON-RPC の形式は Kong の公開ドキュメントに載っておらず、Kong AI Gateway 2.3.3 の実装と ai-pii-service v0.3.1 の応答に合わせている。また ai-sanitizer はユーザーのメッセージだけを送っている可能性があり、ツールの結果（エージェントが読んだファイルなど）が対象にならないことがある。詳細は [docs/API.md](docs/API.md#post-kong-ai-sanitizer-用-json-rpc) を参照。
 
 ## 仕様メモ
 

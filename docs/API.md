@@ -11,7 +11,7 @@
 | ベース URL | `http://127.0.0.1:8080`（既定値。運用環境に合わせて読み替える） |
 | プロトコル | HTTP/1.1、JSON（UTF-8） |
 | 認証 | なし |
-| エンドポイント | `POST /v1/scan`、`GET /v1/rules`、`GET /healthz` |
+| エンドポイント | `POST /v1/scan`、`GET /v1/rules`、`GET /healthz`、`POST /`（Kong ai-sanitizer 用 JSON-RPC） |
 
 ### すべてのリクエストに共通の条件
 
@@ -158,6 +158,141 @@ curl -s -X POST http://127.0.0.1:8080/v1/scan \
 ```json
 {"detected":false,"redacted_content":"普通の文章です。","findings":[],"count":0}
 ```
+
+## `POST /`（Kong ai-sanitizer 用 JSON-RPC）
+
+Kong AI Gateway の `ai-sanitizer` プラグインの外部サービスとして使うための受け口。ai-sanitizer は送り先のパスを変えられないため、ルート `/` で受ける。プロトコルは JSON-RPC 2.0、method は `llm.v1.sanitizePrompt`。
+
+この形式は Kong の公開ドキュメントに載っていない。Kong AI Gateway 2.3.3（`kong/llm/tools/jsonrpc_client.lua`）と `kong/ai-pii-service` v0.3.1 の実際の応答に合わせているため、Kong の更新で変わるおそれがある。
+
+### Kong 側の設定
+
+```yaml
+plugins:
+  - name: ai-sanitizer
+    config:
+      host: betterleaks-server
+      port: 8080
+      scheme: http
+      anonymize: [credentials]
+      recover_redacted: false
+      skip_logging_sanitized_items: true
+```
+
+- `host` に指定した名前は、サーバー側で `-allowed-hosts` に入れて許可する（`Host` ヘッダーの検証のため）。
+- `recover_redacted` は `false` にする。応答の `original_text` は生の値ではないため、元に戻せない。
+- `skip_logging_sanitized_items` は `true` を推奨する。
+
+### リクエスト
+
+ヘッダー `Content-Type: application/json` が必須。ボディの上限は `POST /v1/scan` と同じ（既定 1 MiB）。
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "llm.v1.sanitizePrompt",
+  "params": {
+    "text": [
+      {"msg_id": 1, "text": "デプロイ用のトークンは <GitHubトークン> です。"},
+      {"msg_id": 2, "text": "hello"}
+    ],
+    "anonymize": ["credentials"],
+    "custom_patterns": null,
+    "options": {"redact_type": "placeholder"}
+  }
+}
+```
+
+| フィールド | 型 | 必須 | 説明 |
+| --- | --- | --- | --- |
+| `jsonrpc` | string | 必須 | `"2.0"` |
+| `id` | string または number | 必須 | 応答の `id` にそのまま返す。`null` や省略（通知）は不可 |
+| `method` | string | 必須 | `"llm.v1.sanitizePrompt"` |
+| `params.text` | array | 必須 | メッセージの一覧。空配列は可 |
+| `params.text[].msg_id` | any | 必須 | 応答にそのまま返す。`null` は不可 |
+| `params.text[].text` | string | 必須 | スキャン対象の本文。空文字は可（スキャンせずそのまま返す） |
+| `params.anonymize`、`custom_patterns`、`options` | — | 任意 | 無視する。検出は常に betterleaks のルールで行う |
+
+未知のフィールドは無視する。
+
+### レスポンス
+
+HTTP ステータスは常に 200（`Host` / `Origin` の検証による 403 を除く）。
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "text": [
+      {
+        "msg_id": 1,
+        "sanitized_text": "デプロイ用のトークンは [REDACTED:github-pat] です。",
+        "detected_language": "",
+        "analyzer_results": [
+          {
+            "start": 12,
+            "end": 52,
+            "original_text": "REDACTED",
+            "redact_text": "[REDACTED:github-pat]",
+            "entity_type": "PASSWORD",
+            "detected_language": ""
+          }
+        ]
+      },
+      {"msg_id": 2, "sanitized_text": "hello", "detected_language": "", "analyzer_results": []}
+    ],
+    "identified_pii": ["credentials"],
+    "anonymized_pii": ["credentials"],
+    "detected_languages": [],
+    "duration": 1
+  }
+}
+```
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `result.text[].msg_id` | any | リクエストの `msg_id` |
+| `result.text[].sanitized_text` | string | マスク済みの本文。同じ本文を `POST /v1/scan` に送ったときの `redacted_content` と同一（[`redacted_content` の仕様](#redacted_content-の仕様)を参照） |
+| `result.text[].analyzer_results` | array | 置き換えた箇所の一覧。位置の昇順。なければ `[]` |
+| `analyzer_results[].start`、`end` | integer | 元の本文で置き換えた範囲。0 始まりの**コードポイント**位置で、`end` は含まない |
+| `analyzer_results[].original_text` | string | 常に `"REDACTED"`。生のシークレットは返さない |
+| `analyzer_results[].redact_text` | string | 置き換え後の目印（`[REDACTED:<rule_id>]`） |
+| `analyzer_results[].entity_type` | string | 常に `"PASSWORD"`（ai-pii-service が `credentials` に使う値） |
+| `detected_language`、`detected_languages` | string、array | 言語判定はしないため、常に `""` と `[]` |
+| `result.identified_pii`、`anonymized_pii` | array of string | どれかのメッセージで検出があれば `["credentials"]`、なければ `[]` |
+| `result.duration` | integer | 処理時間（ミリ秒） |
+
+### エラー
+
+エラーも HTTP 200 で、JSON-RPC の `error` に入れて返す。`id` を読み取れなかった場合は `null` になる。いずれかのメッセージのスキャンに失敗した場合は、全体をエラーにし、途中までの結果は返さない。
+
+```json
+{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"method not found"}}
+```
+
+| `code` | `message` | 原因 | 再試行 |
+| --- | --- | --- | --- |
+| -32700 | `invalid JSON request body` | JSON として不正 | 不可 |
+| -32700 | `request body must contain a single JSON value` | JSON の後ろに余分なデータがある | 不可 |
+| -32600 | `Content-Type must be application/json` | `Content-Type` がない、または JSON でない | 不可 |
+| -32600 | `request body too large` | ボディが上限を超えた | 不可 |
+| -32600 | `request must be a JSON-RPC 2.0 object` | オブジェクトでない（バッチ配列を含む）、フィールドの型が違う | 不可 |
+| -32600 | `id must be a string or a number` | `id` がない、`null`、またはその他の型 | 不可 |
+| -32600 | `jsonrpc must be "2.0"` | `jsonrpc` が `"2.0"` でない | 不可 |
+| -32601 | `method not found` | `method` が `llm.v1.sanitizePrompt` でない | 不可 |
+| -32602 | `params.text must be an array of {msg_id, text}` | `params` または `params.text` がない、型が違う | 不可 |
+| -32602 | `each params.text entry needs msg_id and text` | `msg_id` または `text` がない | 不可 |
+| -32603 | `scan failed` | サーバー内部のエラー | 可 |
+| -32000 | `too many concurrent scans` | 待機中のリクエストが上限に達した | 可 |
+| -32000 | `scan timed out` | 待機とスキャンの合計が制限時間を超えた | 可 |
+| -32000 | `scan canceled` | クライアントが接続を切った | 可 |
+
+### 注意点
+
+- 1 リクエストのメッセージは順にスキャンし、制限時間（既定 30 秒）は全メッセージの合計に適用される。
+- ai-sanitizer がユーザーのメッセージだけを送り、ツールの結果（エージェントが読んだファイルなど）を送らない可能性がある（未確認）。その場合、ツールの結果に含まれるシークレットはマスクされない。
 
 ## `GET /v1/rules`
 
