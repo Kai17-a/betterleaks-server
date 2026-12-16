@@ -255,6 +255,6 @@ docker run --rm betterleaks-pii-test
 ./e2e/run.sh
 ```
 
-`./e2e/run.sh` は、2 つのイメージをビルドし、`e2e/compose.yaml` の 4 つのサーバー（PII の既定、環境変数でカテゴリを絞ったもの、PII サービスに接続できないもの、PII 検出なし）を 127.0.0.1:18080〜18083 で起動して、`go test -tags e2e ./e2e/` を実行し、終わったら止める。起動済みのサーバーに対しては `go test -tags e2e ./e2e/` だけを実行すればよい。GitHub Actions では、Pull Request ごと（Markdown と `docs/` だけの変更を除く）と手動実行で、ワークフロー `integration`（`.github/workflows/integration.yml`）がこのテストと PII サービスのテストを実行する。
+`./e2e/run.sh` は、2 つのイメージをビルドし、`e2e/compose.yaml` の 4 つのサーバー（PII の既定、環境変数でカテゴリを絞ったもの、PII サービスに接続できないもの、PII 検出なし）を 127.0.0.1:18080〜18083 で起動して、`go test -tags e2e ./e2e/` を実行し、終わったら止める。起動済みのサーバーに対しては `go test -tags e2e ./e2e/` だけを実行すればよい。GitHub Actions では、Pull Request ごと（Markdown と `docs/` だけの変更を除く）と手動実行で、ワークフロー `integration`（`.github/workflows/integration.yml`）が、Go の単体テスト、このテスト、PII サービスのテストを実行する。
 
 Dependabot（`.github/dependabot.yml`）が、betterleaks（`go.mod`）と presidio-analyzer（`presidio/requirements.txt`）の新しいバージョンを週に 1 回確認し、更新の Pull Request を作る。ほかの依存関係は対象にしない。presidio-analyzer の更新では、spaCy と日本語モデルとの組み合わせを `integration` のテストで確かめる。
