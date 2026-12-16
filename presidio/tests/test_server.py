@@ -1,12 +1,13 @@
 import json
 import threading
+import time
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 
 import pytest
 
-from pii_service.engine import Result
+from pii_service.engine import Busy, DeadlineExceeded, Result
 from pii_service.server import make_handler
 
 
@@ -15,19 +16,21 @@ class FakeAnalyzer:
 
     def __init__(self):
         self.calls = []
-        self.fail = False
+        self.deadlines = []
+        self.fail = None
 
-    def analyze(self, text, entities=None, score_threshold=0.0):
+    def analyze(self, text, entities=None, score_threshold=0.0, deadline=None):
         self.calls.append((text, entities, score_threshold))
+        self.deadlines.append(deadline)
         if self.fail:
-            raise RuntimeError(text)
+            raise self.fail
         return [Result("PERSON", 0, 2, 0.85)]
 
 
 @pytest.fixture
 def server():
     fake = FakeAnalyzer()
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(fake, 1024, 0.4))
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(fake, 1024, 0.4, 30))
     t = threading.Thread(target=httpd.serve_forever, daemon=True)
     t.start()
     yield f"http://127.0.0.1:{httpd.server_address[1]}", fake
@@ -81,10 +84,27 @@ def test_too_large(server):
 
 def test_failure_does_not_leak_text(server):
     url, fake = server
-    fake.fail = True
+    fake.fail = RuntimeError("secret-text")
     status, body = post(url, {"text": "secret-text"})
     assert status == 500
     assert "secret-text" not in json.dumps(body)
+
+
+@pytest.mark.parametrize("error", [Busy(), DeadlineExceeded()])
+def test_busy_and_deadline_are_503(server, error):
+    url, fake = server
+    fake.fail = error
+    status, body = post(url, {"text": "a"})
+    assert status == 503
+    assert "error" in body
+
+
+def test_analysis_gets_a_deadline(server):
+    url, fake = server
+    before = time.monotonic()
+    post(url, {"text": "a"})
+    (deadline,) = fake.deadlines
+    assert before + 29 < deadline <= time.monotonic() + 30
 
 
 def test_health(server):

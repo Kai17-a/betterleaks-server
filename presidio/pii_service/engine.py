@@ -12,8 +12,10 @@ regex module, whose flag values differ from those of re.
 
 from __future__ import annotations
 
+import bisect
 import re
 import threading
+import time
 
 import regex
 from dataclasses import dataclass
@@ -521,41 +523,108 @@ PUBLIC_NUMBER_ENTITIES = {"JP_MY_NUMBER", *JP_PUBLIC_NUMBERS}
 
 
 def _drop_phone_lookalikes(results):
-    numbers = [r for r in results if r.entity_type in PUBLIC_NUMBER_ENTITIES]
-    return [
-        r
-        for r in results
-        if r.entity_type != "PHONE_NUMBER" or not any(n.start < r.end and r.start < n.end for n in numbers)
-    ]
+    """Drops PHONE_NUMBER results that overlap a public number. Linear in the
+    number of results after sorting: the public numbers are merged into
+    disjoint spans, and each phone result looks up the last span that starts
+    before its end."""
+    spans = []
+    for n in sorted((r for r in results if r.entity_type in PUBLIC_NUMBER_ENTITIES), key=lambda r: r.start):
+        if spans and n.start < spans[-1][1]:
+            spans[-1][1] = max(spans[-1][1], n.end)
+        else:
+            spans.append([n.start, n.end])
+    starts = [s for s, _ in spans]
+
+    def overlaps(r):
+        i = bisect.bisect_left(starts, r.end) - 1
+        return i >= 0 and spans[i][1] > r.start
+
+    return [r for r in results if r.entity_type != "PHONE_NUMBER" or not overlaps(r)]
+
+
+# Analyses that may wait for the one running analysis. More get Busy at once,
+# so that callers that gave up cannot pile up work.
+DEFAULT_MAX_WAITING = 8
+
+
+class Busy(Exception):
+    """Too many analyses are waiting."""
+
+
+class DeadlineExceeded(Exception):
+    """The caller's deadline passed before the analysis ended."""
+
+
+def _remaining(deadline):
+    """Seconds left before deadline (a time.monotonic value), -1 for none."""
+    if deadline is None:
+        return -1
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise DeadlineExceeded
+    return left
 
 
 class PiiAnalyzer:
-    """Thread-safe wrapper: one analysis at a time, chunked input."""
+    """Thread-safe wrapper: one analysis at a time, chunked input. At most
+    max_waiting analyses wait for the running one; the deadline is checked
+    while waiting and before each chunk."""
 
-    def __init__(self, analyzer: AnalyzerEngine):
+    def __init__(self, analyzer: AnalyzerEngine, max_waiting: int = DEFAULT_MAX_WAITING):
         self._analyzer = analyzer
         self._lock = threading.Lock()
+        self._admitted = threading.BoundedSemaphore(max_waiting + 1)
+        self._count_lock = threading.Lock()
+        self._waiting = 0
+
+    @property
+    def waiting(self) -> int:
+        """The number of analyses waiting for the running one."""
+        return self._waiting
 
     @property
     def supported_entities(self) -> list[str]:
         return sorted(self._analyzer.get_supported_entities(language=LANGUAGE))
 
-    def analyze(self, text: str, entities=None, score_threshold: float = 0.0) -> list[Result]:
+    def analyze(self, text: str, entities=None, score_threshold: float = 0.0, deadline=None) -> list[Result]:
+        """deadline is a time.monotonic value or None. Raises Busy and
+        DeadlineExceeded."""
+        _remaining(deadline)
+        if not self._admitted.acquire(blocking=False):
+            raise Busy
+        try:
+            with self._count_lock:
+                self._waiting += 1
+            try:
+                locked = self._lock.acquire(timeout=_remaining(deadline))
+            finally:
+                with self._count_lock:
+                    self._waiting -= 1
+            if not locked:
+                raise DeadlineExceeded
+            try:
+                return self._analyze(text, entities, score_threshold, deadline)
+            finally:
+                self._lock.release()
+        finally:
+            self._admitted.release()
+
+    def _analyze(self, text, entities, score_threshold, deadline):
         found = set()
-        with self._lock:
-            for offset, chunk in chunks(text):
-                if not chunk.strip():
-                    continue
-                for r in self._analyzer.analyze(
-                    text=chunk,
-                    language=LANGUAGE,
-                    entities=entities,
-                    score_threshold=score_threshold,
-                    nlp_artifacts=self._nlp_artifacts(chunk),
-                ):
-                    start, end = trim_span(chunk, r.start, r.end)
-                    if start < end:
-                        found.add(Result(r.entity_type, offset + start, offset + end, round(r.score, 4)))
+        for offset, chunk in chunks(text):
+            if not chunk.strip():
+                continue
+            _remaining(deadline)
+            for r in self._analyzer.analyze(
+                text=chunk,
+                language=LANGUAGE,
+                entities=entities,
+                score_threshold=score_threshold,
+                nlp_artifacts=self._nlp_artifacts(chunk),
+            ):
+                start, end = trim_span(chunk, r.start, r.end)
+                if start < end:
+                    found.add(Result(r.entity_type, offset + start, offset + end, round(r.score, 4)))
         return sorted(_drop_phone_lookalikes(found), key=lambda r: (r.start, -r.end, r.entity_type))
 
     def _nlp_artifacts(self, text):
