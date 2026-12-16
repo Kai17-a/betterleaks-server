@@ -116,7 +116,9 @@ def custom_analyzer(tmp_path_factory):
 
     # STAFF_NAME matches a name the NER model finds as PERSON.
     staff = "  - entity: STAFF_NAME\n    patterns:\n      - regex: '山田太郎'\n        score: 0.9\n"
-    path = write(tmp_path_factory.mktemp("custom"), EMPLOYEE + staff)
+    # MEMBER_NAME is the same with a score under some thresholds.
+    member = "  - entity: MEMBER_NAME\n    patterns:\n      - regex: '佐藤花子'\n        score: 0.5\n"
+    path = write(tmp_path_factory.mktemp("custom"), EMPLOYEE + staff + member)
     return PiiAnalyzer(build_analyzer(load_custom_recognizers(path)))
 
 
@@ -139,3 +141,12 @@ def test_unrequested_custom_does_not_hide_ner(custom_analyzer):
     assert ("PERSON", "山田太郎") in names
     everything = {(r.entity_type, text[r.start : r.end]) for r in custom_analyzer.analyze(text, score_threshold=0.4)}
     assert any(v == "山田太郎" for _, v in everything)
+
+
+# A custom value under the request's threshold is not reported, so it must not
+# hide the name the NER model finds there either.
+@pytest.mark.parametrize("entities", [None, ["PERSON", "MEMBER_NAME"]])
+def test_custom_under_threshold_does_not_hide_ner(custom_analyzer, entities):
+    text = "担当は佐藤花子です。"
+    got = custom_analyzer.analyze(text, entities=entities, score_threshold=0.7)
+    assert any(r.start <= 3 and r.end >= 7 for r in got), [(r.entity_type, text[r.start : r.end]) for r in got]

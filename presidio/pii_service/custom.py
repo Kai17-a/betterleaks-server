@@ -43,7 +43,7 @@ class ConfigError(Exception):
 class CustomRecognizer(PatternRecognizer):
     """A recognizer from the custom file. Unlike the built-in ones, its values
     are blanked before NER only when its entity is requested (see
-    engine.PiiAnalyzer._nlp_artifacts)."""
+    engine.PiiAnalyzer._pattern_values)."""
 
 
 def load_custom_recognizers(path: str) -> list[PatternRecognizer]:

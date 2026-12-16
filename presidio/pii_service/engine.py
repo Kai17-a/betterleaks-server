@@ -201,13 +201,7 @@ class PiiAnalyzer:
             if not chunk[context:].strip():
                 continue
             _remaining(deadline)
-            for r in self._analyzer.analyze(
-                text=chunk,
-                language=LANGUAGE,
-                entities=entities,
-                score_threshold=score_threshold,
-                nlp_artifacts=self._nlp_artifacts(chunk, entities),
-            ):
+            for r in self._analyze_chunk(chunk, entities, score_threshold, deadline):
                 start, end = trim_span(chunk, r.start, r.end)
                 if start < end and start >= context:
                     found.add(Result(r.entity_type, offset + start, offset + end, round(r.score, 4)))
@@ -215,15 +209,48 @@ class PiiAnalyzer:
         _remaining(deadline)
         return sorted(_drop_phone_lookalikes(found), key=lambda r: (r.start, -r.end, r.entity_type))
 
-    def _nlp_artifacts(self, text, entities=None):
-        """Runs the NLP pipeline on text with pattern values blanked (see
-        BLANK). Offsets stay the same since each character is replaced by one.
-        The built-in recognizers run here regardless of the requested
-        entities, so that the NER results do not depend on them. A custom
-        recognizer runs only when its entity is requested (entities None
-        means all): unrequested, its values would hide names and the like
-        that the NER model finds and nothing would mask them."""
-        blanked = list(text)
+    def _analyze_chunk(self, chunk, entities, threshold, deadline):
+        """Analyzes chunk with pattern values blanked for the NER model (see
+        BLANK). A blanked value that is not reported (its entity is not
+        requested, its score is under threshold, ...) hides the text under
+        it from the NER model and nothing masks it. Only then, the NER
+        entities are analyzed again with those values left in, and the
+        results over them are added."""
+        values = self._pattern_values(chunk, entities)
+        # Dropped here too, so that a dropped phone number does not count as
+        # reported below.
+        results = _drop_phone_lookalikes(self._run(chunk, entities, threshold, values))
+        ner = NER_ENTITIES if entities is None else [e for e in NER_ENTITIES if e in entities]
+        hidden = _uncovered(values, results)
+        if not hidden or not ner:
+            return results
+        _remaining(deadline)
+        hidden_set = set(hidden)
+        shown = [v for v in values if v not in hidden_set]
+        more = self._run(chunk, ner, threshold, shown)
+        return results + [r for r in more if any(r.start < e and s < r.end for s, e in hidden)]
+
+    def _run(self, chunk, entities, threshold, blanks):
+        blanked = list(chunk)
+        for start, end in blanks:
+            blanked[start:end] = BLANK * (end - start)
+        return self._analyzer.analyze(
+            text=chunk,
+            language=LANGUAGE,
+            entities=entities,
+            score_threshold=threshold,
+            nlp_artifacts=self._analyzer.nlp_engine.process_text("".join(blanked), LANGUAGE),
+        )
+
+    def _pattern_values(self, text, entities=None):
+        """The spans of pattern values to blank before NER (see BLANK).
+        Offsets stay the same since each character is replaced by one. The
+        built-in recognizers run here regardless of the requested entities,
+        so that the NER results do not depend on them; _analyze_chunk makes
+        up for the values that end up unreported. A custom recognizer runs
+        only when its entity is requested (entities None means all): it is
+        not there to help the NER model."""
+        spans = set()
         for rec in self._analyzer.registry.get_recognizers(LANGUAGE, all_fields=True):
             if isinstance(rec, SpacyRecognizer):
                 continue
@@ -231,5 +258,22 @@ class PiiAnalyzer:
                 continue
             for r in rec.analyze(text, rec.supported_entities, None) or []:
                 if r.score >= BLANK_MIN_SCORE:
-                    blanked[r.start : r.end] = BLANK * (r.end - r.start)
-        return self._analyzer.nlp_engine.process_text("".join(blanked), LANGUAGE)
+                    spans.add((r.start, r.end))
+        return sorted(spans)
+
+
+def _uncovered(spans, results):
+    """The spans that the results do not cover in full."""
+    merged = []
+    for r in sorted(results, key=lambda r: r.start):
+        if merged and r.start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], r.end)
+        else:
+            merged.append([r.start, r.end])
+    starts = [m[0] for m in merged]
+
+    def covered(start, end):
+        i = bisect.bisect_right(starts, start) - 1
+        return i >= 0 and merged[i][1] >= end
+
+    return [(s, e) for s, e in spans if not covered(s, e)]
