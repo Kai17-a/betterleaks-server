@@ -1,6 +1,6 @@
 # betterleaks-server
 
-[betterleaks](https://github.com/betterleaks/betterleaks) v1.9.0 を Go パッケージとして組み込んだ、ローカル用のシークレット検出 API サーバー。LLM に送る前のテキストからシークレットを取り除く前段フィルターとして使える。
+[betterleaks](https://github.com/betterleaks/betterleaks) v1.10.1 を Go パッケージとして組み込んだ、ローカル用のシークレット検出 API サーバー。LLM に送る前のテキストからシークレットを取り除く前段フィルターとして使える。
 
 [Presidio](https://github.com/microsoft/presidio) を使った PII 検出サービス（`presidio/`）を組み合わせると、氏名や電話番号などの個人情報も同時にマスクできる（[個人情報（PII）の検出](#個人情報piiの検出)）。
 
@@ -134,7 +134,7 @@ DNS リバインディングなどブラウザ経由のアクセスを防ぐた�
 読み込まれている検出ルール（ID 昇順）。
 
 ```json
-{"rules":[{"id":"github-pat","description":"...","tags":[]}],"count":463}
+{"rules":[{"id":"github-pat","description":"...","tags":[]}],"count":466}
 ```
 
 ### `POST /v1/scan`
