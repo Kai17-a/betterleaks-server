@@ -26,6 +26,7 @@ const (
 	addrEnv          = "BETTERLEAKS_SERVER_ADDR"
 	piiURLEnv        = "BETTERLEAKS_SERVER_PII_URL"
 	piiCategoriesEnv = "BETTERLEAKS_SERVER_PII_CATEGORIES"
+	configEnv        = "BETTERLEAKS_SERVER_CONFIG"
 	shutdownTimeout  = 10 * time.Second
 )
 
@@ -50,6 +51,7 @@ func run(logger *slog.Logger) error {
 	allowedHostsFlag := flag.String("allowed-hosts", "", "comma-separated extra host names or IPs accepted in the Host and Origin headers (localhost and loopback IPs are always accepted)")
 	piiURL := flag.String("pii-url", os.Getenv(piiURLEnv), "base URL of the PII service (presidio directory) to also mask personal data; empty disables it (env "+piiURLEnv+")")
 	piiCategoriesFlag := &listFlag{values: splitList(os.Getenv(piiCategoriesEnv))}
+	configPath := configFlag(flag.CommandLine, os.Getenv)
 	flag.Var(piiCategoriesFlag, "pii-categories", "comma-separated PII categories to mask (general, phone, email, creditcard, crypto, date, ip, nrp, url, domain, bank, nationalid, driverlicense, passport, medical, or all), repeatable; requests can select only these, and get these when they name none; unset means the built-in defaults (env "+piiCategoriesEnv+")")
 	flag.Parse()
 
@@ -74,7 +76,7 @@ func run(logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	scanner, err := scan.NewBetterleaksScanner(ctx)
+	scanner, err := scan.NewBetterleaksScanner(ctx, *configPath)
 	if err != nil {
 		return err
 	}
@@ -113,7 +115,7 @@ func run(logger *slog.Logger) error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		logger.Info("listening", "addr", *addr, "rules", len(scanner.Rules()), "pii", analyzer != nil, "pii_categories", piiCategories)
+		logger.Info("listening", "addr", *addr, "config", configSource(*configPath), "rules", len(scanner.Rules()), "pii", analyzer != nil, "pii_categories", piiCategories)
 		errCh <- srv.ListenAndServe()
 	}()
 
@@ -133,6 +135,19 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 	return nil
+}
+
+// configFlag defines -config, whose default comes from the environment, so
+// the flag wins when both are given.
+func configFlag(fs *flag.FlagSet, getenv func(string) string) *string {
+	return fs.String("config", getenv(configEnv), "betterleaks TOML config file with the detection rules; [extend] useDefault = true keeps the built-in rules; empty means the built-in rules only (env "+configEnv+")")
+}
+
+func configSource(path string) string {
+	if path == "" {
+		return "built-in"
+	}
+	return path
 }
 
 func isLoopback(addr string) bool {

@@ -31,18 +31,21 @@ type Scanner interface {
 	Rules() []Rule
 }
 
-// BetterleaksScanner is a Scanner backed by a betterleaks detector using the
-// default configuration. Secret validation (outbound HTTP) is never enabled.
+// BetterleaksScanner is a Scanner backed by a betterleaks detector. Secret
+// validation (outbound HTTP) is never enabled.
 type BetterleaksScanner struct {
 	detector *detect.Detector
 	rules    []Rule
 }
 
-// NewBetterleaksScanner builds a scanner from the betterleaks default config.
-func NewBetterleaksScanner(ctx context.Context) (*BetterleaksScanner, error) {
-	cfg, err := config.Default()
+// NewBetterleaksScanner builds a scanner from the betterleaks config file at
+// configPath, or from the built-in default config when configPath is empty.
+// The file uses the betterleaks TOML format; with [extend] useDefault = true
+// its rules are added to the built-in ones, otherwise they replace them.
+func NewBetterleaksScanner(ctx context.Context, configPath string) (*BetterleaksScanner, error) {
+	cfg, err := loadConfig(configPath)
 	if err != nil {
-		return nil, fmt.Errorf("load default config: %w", err)
+		return nil, err
 	}
 
 	d := detect.NewDetectorContext(ctx, cfg, detect.ValidationOptions{})
@@ -76,6 +79,12 @@ func (s *BetterleaksScanner) ScanFragment(ctx context.Context, text, path string
 		}
 	}
 
+	// The config's prefilter (global [[allowlists]] on paths and the like)
+	// is deliberately not evaluated: path comes from the sender, so a
+	// prefilter would let it skip masking for a whole content. Only
+	// allowlists applied to a finding (regexes, stopwords, rule allowlists)
+	// take effect.
+	//
 	// DetectContext is used instead of Run: Run mutates detector-level state
 	// (ValidationCounts, the legacy findings slice) without locking, so it
 	// cannot be shared across concurrent requests. DetectContext only touches
@@ -90,4 +99,30 @@ func (s *BetterleaksScanner) ScanFragment(ctx context.Context, text, path string
 
 func (s *BetterleaksScanner) Rules() []Rule {
 	return s.rules
+}
+
+func loadConfig(path string) (*config.Config, error) {
+	if path == "" {
+		cfg, err := config.Default()
+		if err != nil {
+			return nil, fmt.Errorf("load default config: %w", err)
+		}
+		return cfg, nil
+	}
+
+	cfg, err := config.LoadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("load config %s: %w", path, err)
+	}
+	if len(cfg.Rules) == 0 {
+		// A secret scanner without rules would pass every secret through.
+		return nil, fmt.Errorf("load config %s: no rules defined", path)
+	}
+	// The detector compiles the prefilter too, but exits the process when it
+	// is invalid; compiling it here turns that into an error. The finding
+	// filters compile lazily inside the library and cannot be checked here.
+	if err := cfg.CompileFilters(nil); err != nil {
+		return nil, fmt.Errorf("load config %s: %w", path, err)
+	}
+	return cfg, nil
 }

@@ -30,3 +30,35 @@ func TestSplitList(t *testing.T) {
 		t.Errorf("splitList(blank) = %q, want nil", got)
 	}
 }
+
+func TestConfigFlag(t *testing.T) {
+	tests := []struct {
+		name string
+		env  string
+		args []string
+		want string
+	}{
+		{"unset", "", nil, ""},
+		{"env", "/config/env.toml", nil, "/config/env.toml"},
+		{"flag", "", []string{"-config", "/config/flag.toml"}, "/config/flag.toml"},
+		{"flag over env", "/config/env.toml", []string{"-config", "/config/flag.toml"}, "/config/flag.toml"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fs := flag.NewFlagSet("test", flag.ContinueOnError)
+			getenv := func(name string) string {
+				if name == configEnv {
+					return tt.env
+				}
+				return ""
+			}
+			path := configFlag(fs, getenv)
+			if err := fs.Parse(tt.args); err != nil {
+				t.Fatal(err)
+			}
+			if *path != tt.want {
+				t.Errorf("config = %q, want %q", *path, tt.want)
+			}
+		})
+	}
+}
