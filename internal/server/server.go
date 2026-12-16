@@ -2,6 +2,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -338,7 +339,7 @@ func (h *handler) scan(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), h.scanTimeout)
 	defer cancel()
 
-	resp, err := h.scanAndRespond(ctx, req, entities)
+	body, err := h.scanAndRespond(ctx, req, entities)
 	if err != nil {
 		if r.Context().Err() != nil {
 			writeError(w, http.StatusServiceUnavailable, "scan canceled")
@@ -360,22 +361,43 @@ func (h *handler) scan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "scan failed")
 		return
 	}
-	writeJSON(w, http.StatusOK, resp)
+	writeJSONBytes(w, http.StatusOK, body)
 }
 
-// scanAndRespond scans the content of req and builds the response, both in a
-// scan slot: building it (masking, findings) grows with the content too.
-func (h *handler) scanAndRespond(ctx context.Context, req scanRequest, entities []string) (scanResponse, error) {
+// scanAndRespond scans the content of req and encodes the response.
+func (h *handler) scanAndRespond(ctx context.Context, req scanRequest, entities []string) ([]byte, error) {
+	return h.inSlot(ctx, func() (any, error) {
+		found, err := h.scanBoth(ctx, req.Content, req.Path, entities)
+		if err != nil {
+			return nil, err
+		}
+		return buildScanResponse(ctx, req, found)
+	})
+}
+
+// inSlot runs build in a scan slot and encodes its result as JSON there too:
+// masking, building and encoding the response grow with the content as much
+// as the scan does. The deadline of ctx covers all of it; only writing the
+// encoded response, which waits on the client, happens after the slot is
+// freed.
+func (h *handler) inSlot(ctx context.Context, build func() (any, error)) ([]byte, error) {
 	release, err := h.acquireSlot(ctx)
 	if err != nil {
-		return scanResponse{}, err
+		return nil, err
 	}
 	defer release()
-	found, err := h.scanBoth(ctx, req.Content, req.Path, entities)
+	v, err := build()
 	if err != nil {
-		return scanResponse{}, err
+		return nil, err
 	}
-	return buildScanResponse(ctx, req, found)
+	body, err := encodeJSON(v)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return body, nil
 }
 
 // buildScanResponse turns what a scan found into the response. It stops with
@@ -398,6 +420,7 @@ func buildScanResponse(ctx context.Context, req scanRequest, found scanResult) (
 		return scanResponse{}, err
 	}
 	pii := piiFindings(req.Content, found.pii)
+	// Masking grows with the content; inSlot checks the deadline after it.
 	return scanResponse{
 		Detected:        len(findings) > 0 || len(pii) > 0,
 		RedactedContent: redactContent(req.Content, found, lit),
@@ -530,11 +553,29 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
+	body, err := encodeJSON(v)
+	if err != nil {
+		// Only the response types of this package are encoded.
+		status, body = http.StatusInternalServerError, []byte(`{"error":"encode response"}`+"\n")
+	}
+	writeJSONBytes(w, status, body)
+}
+
+// encodeJSON encodes v as one line of JSON, without HTML escaping.
+func encodeJSON(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func writeJSONBytes(w http.ResponseWriter, status int, body []byte) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	enc := json.NewEncoder(w)
-	enc.SetEscapeHTML(false)
-	_ = enc.Encode(v)
+	_, _ = w.Write(body)
 }
 
 type statusRecorder struct {

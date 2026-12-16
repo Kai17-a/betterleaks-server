@@ -439,9 +439,9 @@ func TestLiteralsFindMerges(t *testing.T) {
 	})
 	got := lit.find("abcdefghijkl mnopqrstabcdefghXYZW")
 	want := []mask{
-		{span: span{0, 12}, rule: "r1"},
-		{span: span{13, 21}, rule: "r4"},
-		{span: span{21, 33}, rule: "r3"},
+		{span: span{0, 12}, rule: "r1", leadEnd: 8},
+		{span: span{13, 21}, rule: "r4", leadEnd: 21},
+		{span: span{21, 33}, rule: "r3", leadEnd: 33},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("find = %+v, want %+v", got, want)
@@ -450,5 +450,19 @@ func TestLiteralsFindMerges(t *testing.T) {
 		if got[i] != want[i] {
 			t.Errorf("mask %d = %+v, want %+v", i, got[i], want[i])
 		}
+	}
+}
+
+// Merging literal matches must not change which rule names the placeholder:
+// the earliest, then widest, match of all, as without the merge.
+func TestLiteralMergeKeepsRulePriority(t *testing.T) {
+	content := "abcdefghijkl tail"
+	res := scanResult{
+		masks:   []mask{{span: span{0, 10}, rule: "direct"}},
+		secrets: map[string]string{"abcdefgh": "short", "efghijkl": "later"},
+	}
+	got, _ := redactContentSpans(content, res, newLiterals(res.secrets))
+	if want := "[REDACTED:direct] tail"; got != want {
+		t.Errorf("redacted = %q, want %q", got, want)
 	}
 }

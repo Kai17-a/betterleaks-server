@@ -518,3 +518,36 @@ func TestScanResponseChecksContext(t *testing.T) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
 }
+
+// blockingWriter blocks the first write until release is closed.
+type blockingWriter struct {
+	*httptest.ResponseRecorder
+	writing chan struct{}
+	release chan struct{}
+}
+
+func (w *blockingWriter) Write(b []byte) (int, error) {
+	close(w.writing)
+	<-w.release
+	return w.ResponseRecorder.Write(b)
+}
+
+// A client slow to read its response does not hold a scan slot.
+func TestResponseIsWrittenAfterTheSlotIsFreed(t *testing.T) {
+	h := New(fakeScanner{}, Options{MaxConcurrentScans: 1, Logger: discardLogger()})
+	w := &blockingWriter{httptest.NewRecorder(), make(chan struct{}), make(chan struct{})}
+	req := httptest.NewRequest(http.MethodPost, "/v1/scan", strings.NewReader(`{"content":"x"}`))
+	req.Host = "127.0.0.1:8080"
+	req.Header.Set("Content-Type", "application/json")
+	done := make(chan struct{})
+	go func() {
+		h.ServeHTTP(w, req)
+		close(done)
+	}()
+	<-w.writing
+	if rec := do(h, http.MethodPost, "/v1/scan", "application/json", `{"content":"x"}`); rec.Code != http.StatusOK {
+		t.Errorf("second scan: status = %d, want 200", rec.Code)
+	}
+	close(w.release)
+	<-done
+}

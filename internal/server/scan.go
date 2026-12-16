@@ -40,6 +40,18 @@ type mask struct {
 	span
 	rule string
 	pii  bool
+	// leadEnd, when not 0, is the end of the match that rule comes from, in
+	// a mask that merged several literal matches. Masks are ranked by it
+	// rather than by end, as the unmerged matches would be.
+	leadEnd int
+}
+
+// rankEnd is the end that orders m among masks with the same start.
+func (m mask) rankEnd() int {
+	if m.leadEnd > 0 {
+		return m.leadEnd
+	}
+	return m.end
 }
 
 // detection is a finding located in the whole content rather than in the
@@ -389,7 +401,7 @@ func (l *literals) step(s int32, c byte) (int32, bool) {
 // find returns the ranges of text where secrets occur, ordered and with
 // overlapping occurrences merged, so at most len(text)/minLiteralSecretBytes
 // of them. A merged range is named after the rule of its earliest, then
-// longest, secret.
+// longest, secret, and keeps that secret's end as its leadEnd.
 func (l *literals) find(text string) []mask {
 	if l == nil {
 		return nil
@@ -412,12 +424,12 @@ func (l *literals) find(text string) []mask {
 			continue
 		}
 		word := l.words[w]
-		m := mask{span: span{i + 1 - len(word), i + 1}, rule: l.rules[word]}
+		m := mask{span: span{i + 1 - len(word), i + 1}, rule: l.rules[word], leadEnd: i + 1}
 		for len(out) > 0 && out[len(out)-1].end > m.start {
 			last := out[len(out)-1]
 			out = out[:len(out)-1]
 			if last.start < m.start {
-				m.start, m.rule = last.start, last.rule
+				m.start, m.rule, m.leadEnd = last.start, last.rule, last.leadEnd
 			}
 		}
 		out = append(out, m)
@@ -505,7 +517,7 @@ func applyMasks(text string, masks []mask, label func(ruleID string) string) (st
 		if masks[i].start != masks[j].start {
 			return masks[i].start < masks[j].start
 		}
-		return masks[i].end > masks[j].end
+		return masks[i].rankEnd() > masks[j].rankEnd()
 	})
 
 	var b strings.Builder
