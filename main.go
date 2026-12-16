@@ -21,6 +21,7 @@ import (
 const (
 	defaultAddr     = "127.0.0.1:8080"
 	addrEnv         = "BETTERLEAKS_SERVER_ADDR"
+	piiURLEnv       = "BETTERLEAKS_SERVER_PII_URL"
 	shutdownTimeout = 10 * time.Second
 )
 
@@ -43,7 +44,17 @@ func run(logger *slog.Logger) error {
 	maxQueuedScans := flag.Int("max-queued-scans", server.DefaultMaxQueuedScans, "maximum number of requests waiting for a scan slot (negative disables queueing)")
 	scanTimeout := flag.Duration("scan-timeout", server.DefaultScanTimeout, "time limit for a single scan, including time spent waiting for a slot")
 	allowedHostsFlag := flag.String("allowed-hosts", "", "comma-separated extra host names or IPs accepted in the Host and Origin headers (localhost and loopback IPs are always accepted)")
+	piiURL := flag.String("pii-url", os.Getenv(piiURLEnv), "base URL of the PII service (presidio directory) to also mask personal data; empty disables it (env "+piiURLEnv+")")
 	flag.Parse()
+
+	var pii server.PIIAnalyzer
+	if *piiURL != "" {
+		a, err := server.NewPresidioAnalyzer(*piiURL, nil)
+		if err != nil {
+			return err
+		}
+		pii = a
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -81,6 +92,7 @@ func run(logger *slog.Logger) error {
 			ScanTimeout:        *scanTimeout,
 			AllowedHosts:       allowedHosts,
 			Logger:             logger,
+			PII:                pii,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
@@ -90,7 +102,7 @@ func run(logger *slog.Logger) error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		logger.Info("listening", "addr", *addr, "rules", len(scanner.Rules()))
+		logger.Info("listening", "addr", *addr, "rules", len(scanner.Rules()), "pii", pii != nil)
 		errCh <- srv.ListenAndServe()
 	}()
 

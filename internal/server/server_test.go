@@ -390,7 +390,7 @@ func TestScanNoFindingsIsEmptyArray(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
 	}
-	if got := strings.TrimSpace(rec.Body.String()); got != `{"detected":false,"redacted_content":"nothing to see here","findings":[],"count":0}` {
+	if got := strings.TrimSpace(rec.Body.String()); got != `{"detected":false,"redacted_content":"nothing to see here","findings":[],"count":0,"pii_findings":[],"pii_count":0}` {
 		t.Fatalf("body = %s", got)
 	}
 }

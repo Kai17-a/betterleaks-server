@@ -1,0 +1,34 @@
+# betterleaks-server with PII detection: secrets by betterleaks, personal data
+# by the Presidio service in ./presidio.
+#
+#   docker compose up --build
+#   curl -s -X POST http://127.0.0.1:8080/v1/scan \
+#     -H 'Content-Type: application/json' -d '{"content":"山田太郎です"}'
+services:
+  betterleaks-server:
+    build: .
+    image: betterleaks-server:local
+    command: ["-allowed-hosts", "betterleaks-server", "-pii-url", "http://pii:3000"]
+    ports:
+      - "127.0.0.1:8080:8080"
+    networks: [default, pii]
+    depends_on:
+      pii:
+        condition: service_healthy
+
+  pii:
+    build: ./presidio
+    image: betterleaks-pii:local
+    # Only betterleaks-server reaches it, and it reaches nothing: the network
+    # is internal and the port is not published.
+    networks: [pii]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3000/health')"]
+      interval: 10s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+
+networks:
+  pii:
+    internal: true

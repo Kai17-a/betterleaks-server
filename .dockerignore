@@ -8,3 +8,5 @@ mise.toml
 .env*
 /betterleaks-server
 docs
+presidio
+compose.yaml
