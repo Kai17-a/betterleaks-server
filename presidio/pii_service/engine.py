@@ -504,7 +504,8 @@ def chunks(text: str, size: int = CHUNK_CHARS, overlap: int = CHUNK_OVERLAP):
             cut = max(text.rfind(c, half, end) for c in SENTENCE_ENDS)
         yield start, text[start : cut + 1 if cut >= 0 else end], context
         if cut >= 0:
-            context = min(overlap, cut + 1 - half)
+            # Never back to or before this chunk's start, so text advances.
+            context = min(overlap, cut - start)
             start = cut + 1 - context
         else:
             start, context = end - overlap, 0

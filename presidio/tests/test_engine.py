@@ -103,11 +103,24 @@ def test_cut_at_a_sentence_end_keeps_context():
     assert context == 5 and c.startswith("a番号は？TK")
 
 
-def test_public_number_across_a_chunk_cut(analyzer):
-    # Cut right after ？, which separates 番号は from the number.
-    head = "これは長い文章です。" * 998 + "パスポート番号は？"
-    text = head + "TK1234567を確認してください。" + "これは長い文章です。" * 10
-    assert text.rfind("？", 0, 10_000) == len(head) - 1
+def test_cut_near_the_middle_keeps_full_context():
+    # The cut is right after the middle of the chunk: the context is still
+    # overlap long, not only what lies past the middle.
+    text = "a" * 10 + "番号は？" + "TK1234567" + "b" * 30
+    parts = check_chunks(text, 26, 5)
+    assert text.index("？") == 13
+    o, c, context = parts[1]
+    assert context == 5 and c.startswith("a番号は？TK")
+
+
+@pytest.mark.parametrize("cut", [5_000, 5_007, 9_988])
+def test_public_number_across_a_chunk_cut(analyzer, cut):
+    # The chunk is cut right after ？, which separates the word for the
+    # number from the number, anywhere in the second half of the chunk.
+    word = "パスポート番号は？"
+    head = "あ" * (cut + 1 - len(word)) + word
+    text = head + "TK1234567を確認してください" + "あ" * (10_000 - len(head))
+    assert max(text.rfind(c, 5_000, 10_000) for c in "。！？!?\n") == cut
     assert ("JP_PASSPORT", "TK1234567") in set(spans(analyzer, text))
 
 
