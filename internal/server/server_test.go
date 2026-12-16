@@ -494,3 +494,60 @@ func TestScanConcurrent(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// The path is echoed twice in every finding, so its length is limited.
+func TestScanRejectsLongPath(t *testing.T) {
+	h := New(fakeScanner{}, Options{Logger: discardLogger()})
+	for _, tc := range []struct {
+		n    int
+		code int
+	}{{maxPathBytes, http.StatusOK}, {maxPathBytes + 1, http.StatusBadRequest}} {
+		body := scanBody(t, scanRequest{Content: "x", Path: strings.Repeat("a", tc.n)})
+		if rec := do(h, http.MethodPost, "/v1/scan", "application/json", body); rec.Code != tc.code {
+			t.Errorf("path of %d bytes: status = %d, want %d (body %s)", tc.n, rec.Code, tc.code, rec.Body.String())
+		}
+	}
+}
+
+// Building the response checks the deadline too: it is part of the scan.
+func TestScanResponseChecksContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	found := scanResult{detections: []detection{{finding: report.Finding{RuleID: "r", Secret: testSecret}}}}
+	if _, err := buildScanResponse(ctx, scanRequest{Content: "x"}, found); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+}
+
+// blockingWriter blocks the first write until release is closed.
+type blockingWriter struct {
+	*httptest.ResponseRecorder
+	writing chan struct{}
+	release chan struct{}
+}
+
+func (w *blockingWriter) Write(b []byte) (int, error) {
+	close(w.writing)
+	<-w.release
+	return w.ResponseRecorder.Write(b)
+}
+
+// A client slow to read its response does not hold a scan slot.
+func TestResponseIsWrittenAfterTheSlotIsFreed(t *testing.T) {
+	h := New(fakeScanner{}, Options{MaxConcurrentScans: 1, Logger: discardLogger()})
+	w := &blockingWriter{httptest.NewRecorder(), make(chan struct{}), make(chan struct{})}
+	req := httptest.NewRequest(http.MethodPost, "/v1/scan", strings.NewReader(`{"content":"x"}`))
+	req.Host = "127.0.0.1:8080"
+	req.Header.Set("Content-Type", "application/json")
+	done := make(chan struct{})
+	go func() {
+		h.ServeHTTP(w, req)
+		close(done)
+	}()
+	<-w.writing
+	if rec := do(h, http.MethodPost, "/v1/scan", "application/json", `{"content":"x"}`); rec.Code != http.StatusOK {
+		t.Errorf("second scan: status = %d, want 200", rec.Code)
+	}
+	close(w.release)
+	<-done
+}

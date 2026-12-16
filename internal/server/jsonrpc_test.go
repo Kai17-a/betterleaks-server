@@ -267,3 +267,24 @@ func TestRootOnlyAcceptsPost(t *testing.T) {
 		t.Errorf("POST /other status = %d, want 404", rec.Code)
 	}
 }
+
+// A secret found in one message is masked where it occurs verbatim in the
+// other messages of the request, as POST /v1/scan does within one content.
+func TestSanitizePromptMasksSecretsAcrossMessages(t *testing.T) {
+	password := "Xk9vQ2mLp7" + "Rt4Zs8"
+	h := newRealHandler(t, Options{})
+	resp := rpc(t, h, sanitizeBody(t, 1,
+		"postgres://svc_app:"+password+"@db.prod.acme-corp.io:5432/app",
+		"the password was "+password,
+	))
+	if resp.Result == nil {
+		t.Fatalf("no result: %+v", resp.Error)
+	}
+	second := resp.Result.Text[1]
+	if want := "the password was [REDACTED:generic-credential-uri]"; second.SanitizedText != want {
+		t.Errorf("sanitized_text = %q, want %q", second.SanitizedText, want)
+	}
+	if len(second.AnalyzerResults) != 1 || second.AnalyzerResults[0].Start != 17 {
+		t.Errorf("analyzer_results = %+v", second.AnalyzerResults)
+	}
+}

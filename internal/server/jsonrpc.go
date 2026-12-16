@@ -183,20 +183,28 @@ func (h *handler) jsonrpc(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), h.scanTimeout)
 	defer cancel()
 
+	body, err := h.inSlot(ctx, func() (any, error) {
+		texts, err := h.sanitizeAll(ctx, params.Text, entities)
+		if err != nil {
+			return nil, err
+		}
+		return rpcResponse{JSONRPC: "2.0", ID: id, Result: sanitizeResultOf(texts, start)}, nil
+	})
+	if err != nil {
+		code, msg := h.scanErrorRPC(r.Context(), err)
+		writeRPCError(w, id, code, msg)
+		return
+	}
+	writeJSONBytes(w, http.StatusOK, body)
+}
+
+// sanitizeResultOf is the result of a request whose messages are texts.
+func sanitizeResultOf(texts []sanitizedMessage, start time.Time) sanitizeResult {
 	result := sanitizeResult{
-		Text:              make([]sanitizedMessage, 0, len(params.Text)),
+		Text:              texts,
 		IdentifiedPII:     []string{},
 		AnonymizedPII:     []string{},
 		DetectedLanguages: []string{},
-	}
-	for _, m := range params.Text {
-		out, err := h.sanitize(ctx, m, entities)
-		if err != nil {
-			code, msg := h.scanErrorRPC(r.Context(), err)
-			writeRPCError(w, id, code, msg)
-			return
-		}
-		result.Text = append(result.Text, out)
 	}
 	for _, m := range result.Text {
 		for _, a := range m.AnalyzerResults {
@@ -211,21 +219,49 @@ func (h *handler) jsonrpc(w http.ResponseWriter, r *http.Request) {
 	result.IdentifiedPII = slices.Compact(result.IdentifiedPII)
 	result.AnonymizedPII = slices.Clone(result.IdentifiedPII)
 	result.Duration = time.Since(start).Milliseconds()
-	writeJSON(w, http.StatusOK, rpcResponse{JSONRPC: "2.0", ID: id, Result: result})
+	return result
 }
 
-// sanitize masks one message the same way POST /v1/scan builds
-// redacted_content.
-func (h *handler) sanitize(ctx context.Context, m sanitizeMessage, entities []string) (sanitizedMessage, error) {
+// sanitizeAll masks the messages the same way POST /v1/scan builds
+// redacted_content. The caller holds a scan slot. The messages are scanned first, so that
+// a secret found in one of them is also masked where it occurs verbatim in the
+// others: the library reports a secret only where a rule matched its
+// surroundings.
+func (h *handler) sanitizeAll(ctx context.Context, msgs []sanitizeMessage, entities []string) ([]sanitizedMessage, error) {
+	var err error
+	found := make([]scanResult, len(msgs))
+	secrets := make(map[string]string)
+	for i, m := range msgs {
+		if *m.Text == "" {
+			continue
+		}
+		if found[i], err = h.scanBoth(ctx, *m.Text, "", entities); err != nil {
+			return nil, err
+		}
+		for secret, rule := range found[i].secrets {
+			if _, ok := secrets[secret]; !ok {
+				secrets[secret] = rule
+			}
+		}
+	}
+	lit := newLiterals(secrets)
+	out := make([]sanitizedMessage, 0, len(msgs))
+	for i, m := range msgs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		out = append(out, sanitize(m, found[i], lit))
+	}
+	return out, nil
+}
+
+// sanitize masks one message with what its scan found and lit.
+func sanitize(m sanitizeMessage, found scanResult, lit *literals) sanitizedMessage {
 	out := sanitizedMessage{MsgID: m.MsgID, SanitizedText: *m.Text, AnalyzerResults: []analyzerResult{}}
 	if *m.Text == "" {
-		return out, nil
+		return out
 	}
-	found, err := h.scanQueued(ctx, *m.Text, "", entities)
-	if err != nil {
-		return sanitizedMessage{}, err
-	}
-	text, reps := redactContentSpans(*m.Text, found, newLiterals(found.secrets))
+	text, reps := redactContentSpans(*m.Text, found, lit)
 	out.SanitizedText = text
 
 	// Replacements are ordered, so code points are counted incrementally.
@@ -248,7 +284,7 @@ func (h *handler) sanitize(ctx context.Context, m sanitizeMessage, entities []st
 			EntityType:   entity,
 		})
 	}
-	return out, nil
+	return out
 }
 
 // scanErrorRPC maps a scan error to a JSON-RPC error, as scan does for HTTP.

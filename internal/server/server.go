@@ -2,9 +2,11 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"mime"
@@ -26,6 +28,13 @@ const (
 	DefaultMaxQueuedScans           = 32
 	DefaultScanTimeout              = 30 * time.Second
 )
+
+// maxPathBytes limits the path of POST /v1/scan. Every finding echoes it twice
+// (file and fingerprint), so the response grows with it times the findings.
+const maxPathBytes = 1024
+
+// checkEvery is how many findings are built between checks of the deadline.
+const checkEvery = 256
 
 const (
 	// redactPercent fully masks secrets when redaction is requested.
@@ -294,6 +303,10 @@ func (h *handler) scan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "path must name a file")
 		return
 	}
+	if len(req.Path) > maxPathBytes {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("path must be at most %d bytes", maxPathBytes))
+		return
+	}
 
 	var entities []string
 	switch {
@@ -326,7 +339,7 @@ func (h *handler) scan(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), h.scanTimeout)
 	defer cancel()
 
-	found, err := h.scanQueued(ctx, req.Content, req.Path, entities)
+	body, err := h.scanAndRespond(ctx, req, entities)
 	if err != nil {
 		if r.Context().Err() != nil {
 			writeError(w, http.StatusServiceUnavailable, "scan canceled")
@@ -348,22 +361,74 @@ func (h *handler) scan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "scan failed")
 		return
 	}
+	writeJSONBytes(w, http.StatusOK, body)
+}
 
+// scanAndRespond scans the content of req and encodes the response.
+func (h *handler) scanAndRespond(ctx context.Context, req scanRequest, entities []string) ([]byte, error) {
+	return h.inSlot(ctx, func() (any, error) {
+		found, err := h.scanBoth(ctx, req.Content, req.Path, entities)
+		if err != nil {
+			return nil, err
+		}
+		return buildScanResponse(ctx, req, found)
+	})
+}
+
+// inSlot runs build in a scan slot and encodes its result as JSON there too:
+// masking, building and encoding the response grow with the content as much
+// as the scan does. The deadline of ctx covers all of it; only writing the
+// encoded response, which waits on the client, happens after the slot is
+// freed.
+func (h *handler) inSlot(ctx context.Context, build func() (any, error)) ([]byte, error) {
+	release, err := h.acquireSlot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	v, err := build()
+	if err != nil {
+		return nil, err
+	}
+	body, err := encodeJSON(v)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
+// buildScanResponse turns what a scan found into the response. It stops with
+// the context's error once the context is done.
+func buildScanResponse(ctx context.Context, req scanRequest, found scanResult) (scanResponse, error) {
 	redact := req.Redact == nil || *req.Redact
 	lit := newLiterals(found.secrets)
+	// Every finding has the same file; mask the secrets in it once.
+	files := make(map[string]string)
 	findings := make([]Finding, 0, len(found.detections))
-	for _, d := range found.detections {
-		findings = append(findings, toFinding(d.finding, redact, lit))
+	for i, d := range found.detections {
+		if i%checkEvery == 0 {
+			if err := ctx.Err(); err != nil {
+				return scanResponse{}, err
+			}
+		}
+		findings = append(findings, toFinding(d.finding, redact, lit, files))
+	}
+	if err := ctx.Err(); err != nil {
+		return scanResponse{}, err
 	}
 	pii := piiFindings(req.Content, found.pii)
-	writeJSON(w, http.StatusOK, scanResponse{
+	// Masking grows with the content; inSlot checks the deadline after it.
+	return scanResponse{
 		Detected:        len(findings) > 0 || len(pii) > 0,
 		RedactedContent: redactContent(req.Content, found, lit),
 		Findings:        findings,
 		Count:           len(findings),
 		PIIFindings:     pii,
 		PIICount:        len(pii),
-	})
+	}, nil
 }
 
 // admit takes a place among the requests that are scanning or waiting to
@@ -383,16 +448,20 @@ type piiError struct{ err error }
 func (e *piiError) Error() string { return "PII analysis: " + e.err.Error() }
 func (e *piiError) Unwrap() error { return e.err }
 
-// scanQueued waits for a scan slot and then scans content for secrets and,
-// when entities is not empty, for personal data of those types. The two run
-// side by side.
-func (h *handler) scanQueued(ctx context.Context, content, path string, entities []string) (scanResult, error) {
+// acquireSlot waits for a scan slot. Call release when done with it.
+func (h *handler) acquireSlot(ctx context.Context) (release func(), err error) {
 	select {
 	case h.scanSlots <- struct{}{}:
-		defer func() { <-h.scanSlots }()
+		return func() { <-h.scanSlots }, nil
 	case <-ctx.Done():
-		return scanResult{}, ctx.Err()
+		return nil, ctx.Err()
 	}
+}
+
+// scanBoth scans content for secrets and, when entities is not empty, for
+// personal data of those types. The two run side by side. The caller holds a
+// scan slot.
+func (h *handler) scanBoth(ctx context.Context, content, path string, entities []string) (scanResult, error) {
 	if h.pii == nil || len(entities) == 0 {
 		return scanContent(ctx, h.scanner, content, path)
 	}
@@ -426,12 +495,18 @@ func (h *handler) scanQueued(ctx context.Context, content, path string, entities
 	return res, nil
 }
 
-func toFinding(f report.Finding, redact bool, lit *literals) Finding {
+// toFinding converts a library finding. files caches the redacted file names.
+func toFinding(f report.Finding, redact bool, lit *literals, files map[string]string) Finding {
 	confidence := f.Attributes[confidenceAttr]
 	if redact {
 		// The caller-supplied path is echoed in file and fingerprint; mask
 		// every detected secret there in case the path itself contains one.
-		f.File = lit.redact(f.File)
+		file, ok := files[f.File]
+		if !ok {
+			file = lit.redact(f.File)
+			files[f.File] = file
+		}
+		f.File = file
 		f.Fingerprint = lit.redact(f.Fingerprint)
 		if f.Secret != "" {
 			f.File = strings.ReplaceAll(f.File, f.Secret, redacted)
@@ -478,11 +553,29 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
+	body, err := encodeJSON(v)
+	if err != nil {
+		// Only the response types of this package are encoded.
+		status, body = http.StatusInternalServerError, []byte(`{"error":"encode response"}`+"\n")
+	}
+	writeJSONBytes(w, status, body)
+}
+
+// encodeJSON encodes v as one line of JSON, without HTML escaping.
+func encodeJSON(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func writeJSONBytes(w http.ResponseWriter, status int, body []byte) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	enc := json.NewEncoder(w)
-	enc.SetEscapeHTML(false)
-	_ = enc.Encode(v)
+	_, _ = w.Write(body)
 }
 
 type statusRecorder struct {

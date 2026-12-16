@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // fakePII reports every occurrence of the values it knows.
@@ -546,5 +547,55 @@ func TestEntitiesForChecksEveryName(t *testing.T) {
 	}
 	if got, err := entitiesFor([]string{"email", "all"}, true); err != nil || !slices.Equal(got, allPIIEntities()) {
 		t.Errorf("entitiesFor(email, all) = %v, %v", got, err)
+	}
+}
+
+// slowPII answers just before the deadline with many entities, so that the
+// deadline passes while the response is built.
+type slowPII struct{ n int }
+
+func (p slowPII) Analyze(ctx context.Context, text string, _ []string) ([]PIIEntity, error) {
+	if d, ok := ctx.Deadline(); ok {
+		time.Sleep(time.Until(d) - 20*time.Millisecond)
+	}
+	out := make([]PIIEntity, 0, p.n)
+	for i := 0; i < p.n && 2*i < len(text); i++ {
+		out = append(out, PIIEntity{Type: "PERSON", Start: 2 * i, End: 2*i + 1, Score: 0.85})
+	}
+	return out, nil
+}
+
+func slowPIIHandler() http.Handler {
+	return New(fakeScanner{}, Options{
+		Logger:       discardLogger(),
+		PII:          slowPII{n: 400_000},
+		ScanTimeout:  200 * time.Millisecond,
+		MaxBodyBytes: 4 << 20,
+	})
+}
+
+// The deadline also covers masking and encoding the response.
+func TestScanTimeoutWhileMasking(t *testing.T) {
+	body := scanBody(t, scanRequest{Content: strings.Repeat("a ", 400_000)})
+	rec := do(slowPIIHandler(), http.MethodPost, "/v1/scan", "application/json", body)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", rec.Code)
+	}
+	if msg := decode[errorResponse](t, rec).Error; msg != "scan timed out" {
+		t.Fatalf("error = %q, want scan timed out", msg)
+	}
+}
+
+func TestSanitizePromptTimeoutWhileMasking(t *testing.T) {
+	b, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": sanitizeMethod,
+		"params": map[string]any{"text": []map[string]any{{"msg_id": 1, "text": strings.Repeat("a ", 400_000)}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := rpc(t, slowPIIHandler(), string(b))
+	if resp.Error == nil || resp.Error.Message != "scan timed out" {
+		t.Fatalf("error = %+v, want scan timed out", resp.Error)
 	}
 }
