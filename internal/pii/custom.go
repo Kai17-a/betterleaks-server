@@ -72,6 +72,9 @@ func parseCustom(data []byte) ([]CustomEntity, error) {
 		if !entityName.MatchString(r.Entity) {
 			return nil, fmt.Errorf("%s.entity: must be upper case letters, digits and _ (e.g. EMPLOYEE_ID)", where)
 		}
+		if r.Entity == CredentialEntity {
+			return nil, fmt.Errorf("%s.entity: %s is reserved for credentials", where, r.Entity)
+		}
 		if seen[r.Entity] {
 			return nil, fmt.Errorf("%s.entity: %s is defined twice", where, r.Entity)
 		}

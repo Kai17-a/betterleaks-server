@@ -28,6 +28,8 @@ ENTITY_NAME = re.compile(r"[A-Z][A-Z0-9_]*\Z")
 CATEGORY_NAME = re.compile(r"[a-z][a-z0-9_]*\Z")
 # Category names that betterleaks-server gives a meaning of its own.
 RESERVED_CATEGORIES = {"all", "all_and_credentials", "credentials"}
+# Entity types betterleaks-server reports for its own findings (credentials).
+RESERVED_ENTITIES = {"PASSWORD"}
 
 _TOP_KEYS = {"recognizers"}
 _ENTRY_KEYS = {"entity", "category", "context", "patterns"}
@@ -36,6 +38,12 @@ _PATTERN_KEYS = {"name", "regex", "score"}
 
 class ConfigError(Exception):
     """The custom recognizer file cannot be used."""
+
+
+class CustomRecognizer(PatternRecognizer):
+    """A recognizer from the custom file. Unlike the built-in ones, its values
+    are blanked before NER only when its entity is requested (see
+    engine.PiiAnalyzer._nlp_artifacts)."""
 
 
 def load_custom_recognizers(path: str) -> list[PatternRecognizer]:
@@ -84,6 +92,8 @@ def _parse(data) -> list[PatternRecognizer]:
         entity = entry.get("entity")
         if not isinstance(entity, str) or not ENTITY_NAME.match(entity):
             raise ConfigError(f"{where}.entity: must be upper case letters, digits and _ (e.g. EMPLOYEE_ID)")
+        if entity in RESERVED_ENTITIES:
+            raise ConfigError(f"{where}.entity: {entity} is reserved for credentials")
         if entity in seen:
             raise ConfigError(f"{where}.entity: {entity} is defined twice; put all its patterns in one entry")
         seen.add(entity)
@@ -105,7 +115,7 @@ def _parse(data) -> list[PatternRecognizer]:
         parsed = [_parse_pattern(p, entity, f"{where}.patterns[{j}]", j) for j, p in enumerate(patterns)]
 
         out.append(
-            PatternRecognizer(
+            CustomRecognizer(
                 supported_entity=entity,
                 name=f"Custom{entity.title().replace('_', '')}Recognizer",
                 patterns=parsed,

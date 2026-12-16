@@ -13,7 +13,7 @@ from presidio_analyzer.nlp_engine import NlpEngineProvider
 from presidio_analyzer.predefined_recognizers import IbanRecognizer, PhoneRecognizer, SpacyRecognizer
 
 from .chunking import chunks
-from .custom import add_custom_recognizers
+from .custom import CustomRecognizer, add_custom_recognizers
 from .recognizers import (
     BLANK,
     JP_PHONE_CONTEXT,
@@ -206,7 +206,7 @@ class PiiAnalyzer:
                 language=LANGUAGE,
                 entities=entities,
                 score_threshold=score_threshold,
-                nlp_artifacts=self._nlp_artifacts(chunk),
+                nlp_artifacts=self._nlp_artifacts(chunk, entities),
             ):
                 start, end = trim_span(chunk, r.start, r.end)
                 if start < end and start >= context:
@@ -215,14 +215,19 @@ class PiiAnalyzer:
         _remaining(deadline)
         return sorted(_drop_phone_lookalikes(found), key=lambda r: (r.start, -r.end, r.entity_type))
 
-    def _nlp_artifacts(self, text):
+    def _nlp_artifacts(self, text, entities=None):
         """Runs the NLP pipeline on text with pattern values blanked (see
         BLANK). Offsets stay the same since each character is replaced by one.
-        All recognizers run here regardless of the requested entities, so that
-        the NER results do not depend on them."""
+        The built-in recognizers run here regardless of the requested
+        entities, so that the NER results do not depend on them. A custom
+        recognizer runs only when its entity is requested (entities None
+        means all): unrequested, its values would hide names and the like
+        that the NER model finds and nothing would mask them."""
         blanked = list(text)
         for rec in self._analyzer.registry.get_recognizers(LANGUAGE, all_fields=True):
             if isinstance(rec, SpacyRecognizer):
+                continue
+            if isinstance(rec, CustomRecognizer) and entities is not None and not set(rec.supported_entities) & set(entities):
                 continue
             for r in rec.analyze(text, rec.supported_entities, None) or []:
                 if r.score >= BLANK_MIN_SCORE:

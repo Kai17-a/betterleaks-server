@@ -60,6 +60,7 @@ func TestLoadCustomEntitiesErrors(t *testing.T) {
 		"bad category":     "recognizers:\n  - entity: A\n    category: Custom\n" + p,
 		"duplicate entity": "recognizers:\n  - entity: A\n" + p + "  - entity: A\n" + p,
 		"broken yaml":      "recognizers: [\n",
+		"reserved entity":  "recognizers:\n  - entity: PASSWORD\n" + p,
 	}
 	for name, content := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -130,7 +131,11 @@ func TestWithCustom(t *testing.T) {
 }
 
 func TestWithCustomRejectsBuiltinEntity(t *testing.T) {
-	if _, err := BuiltinCategories().WithCustom([]CustomEntity{{"EMAIL_ADDRESS", "custom"}}); err == nil {
-		t.Error("err = nil, want an error for a built-in entity type")
+	// PASSWORD is what credentials are reported as; a custom type of that
+	// name would be reported as credentials.
+	for _, e := range []string{"EMAIL_ADDRESS", CredentialEntity} {
+		if _, err := BuiltinCategories().WithCustom([]CustomEntity{{e, "custom"}}); err == nil {
+			t.Errorf("WithCustom(%s): err = nil, want an error", e)
+		}
 	}
 }

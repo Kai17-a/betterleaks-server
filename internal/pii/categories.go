@@ -74,7 +74,9 @@ func BuiltinCategories() *Categories { return builtin }
 // categories, new or existing. c is left unchanged. An entity type c already
 // has is an error: each type belongs to one category.
 func (c *Categories) WithCustom(custom []CustomEntity) (*Categories, error) {
-	known := c.AllEntities()
+	// CredentialEntity is how credentials are reported; a custom type of
+	// that name would be reported as credentials.
+	known := append(c.AllEntities(), CredentialEntity)
 	out := &Categories{byName: maps.Clone(c.byName), custom: maps.Clone(c.custom)}
 	if out.custom == nil {
 		out.custom = make(map[string]string)

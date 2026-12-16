@@ -43,6 +43,10 @@ def test_minimal_entry(tmp_path):
 @pytest.mark.parametrize(
     "text, message",
     [
+        ("recognizers:\n  - entity: PASSWORD\n    patterns: [{regex: 'a', score: 0.5}]\n", "PASSWORD"),
+    ]
+    +
+    [
         ("", "recognizers"),
         ("recognizers: []\n", "recognizers"),
         ("recognizers: {}\n", "recognizers"),
@@ -110,7 +114,9 @@ def test_add_rejects_builtin_entity(tmp_path):
 def custom_analyzer(tmp_path_factory):
     from pii_service.engine import PiiAnalyzer, build_analyzer
 
-    path = write(tmp_path_factory.mktemp("custom"), EMPLOYEE)
+    # STAFF_NAME matches a name the NER model finds as PERSON.
+    staff = "  - entity: STAFF_NAME\n    patterns:\n      - regex: '山田太郎'\n        score: 0.9\n"
+    path = write(tmp_path_factory.mktemp("custom"), EMPLOYEE + staff)
     return PiiAnalyzer(build_analyzer(load_custom_recognizers(path)))
 
 
@@ -123,3 +129,13 @@ def test_analyze_with_custom(custom_analyzer):
     only_email = custom_analyzer.analyze(text, entities=["EMAIL_ADDRESS"], score_threshold=0.4)
     assert [r.entity_type for r in only_email] == ["EMAIL_ADDRESS"]
     assert "EMPLOYEE_ID" in custom_analyzer.supported_entities
+
+
+# A custom recognizer that is not requested must not hide what the NER model
+# finds: its values are blanked before NER only when its entity is requested.
+def test_unrequested_custom_does_not_hide_ner(custom_analyzer):
+    text = "担当は山田太郎です。"
+    names = {(r.entity_type, text[r.start : r.end]) for r in custom_analyzer.analyze(text, entities=["PERSON"], score_threshold=0.4)}
+    assert ("PERSON", "山田太郎") in names
+    everything = {(r.entity_type, text[r.start : r.end]) for r in custom_analyzer.analyze(text, score_threshold=0.4)}
+    assert any(v == "山田太郎" for _, v in everything)
