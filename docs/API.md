@@ -183,8 +183,11 @@ curl -s -X POST http://127.0.0.1:8080/v1/scan \
 | `creditcard` | `CREDIT_CARD` | クレジットカード番号（チェックサムが正しいもの） |
 | `crypto` | `CRYPTO` | ビットコインアドレス |
 | `ip` | `IP_ADDRESS` | IP アドレス |
-| `bank` | `IBAN_CODE` | IBAN |
-| `nationalid` | `JP_MY_NUMBER` | マイナンバー（チェックデジットが正しく、「マイナンバー」「個人番号」などの語の近くにあるもの） |
+| `bank` | `IBAN_CODE`、`JP_BANK_ACCOUNT` | IBAN、銀行口座番号（「口座」「普通」「当座」などの語の後）、ゆうちょ銀行の記号・番号 |
+| `nationalid` | `JP_MY_NUMBER`、`JP_PENSION_NUMBER`、`JP_RESIDENCE_CARD`、`JP_RESIDENT_CODE`、`JP_EMPLOYMENT_INSURANCE` | マイナンバー（チェックデジットが正しく、「マイナンバー」「個人番号」などの語の近くにあるもの）、基礎年金番号、在留カード番号、住民票コード、雇用保険被保険者番号（在留カード番号以外は、番号の種類を示す語の後にあるもの） |
+| `driverlicense` | `JP_DRIVER_LICENSE` | 運転免許証番号（「免許」の語の後） |
+| `passport` | `JP_PASSPORT` | 旅券番号（「旅券」「パスポート」の語の後） |
+| `medical` | `JP_HEALTH_INSURANCE` | 健康保険証の保険者番号、記号・番号（「保険者番号」「保険証」の語の後） |
 | `date` | `DATE_TIME` | 日付・時刻 |
 | `nrp` | `NRP` | 国籍・宗教・政治的な立場 |
 | `url`、`domain` | `URL` | URL・ドメイン名 |

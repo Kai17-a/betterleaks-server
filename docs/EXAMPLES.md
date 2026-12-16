@@ -2,7 +2,7 @@
 
 **※値はダミー値です。**
 
-`POST /v1/scan`（PII 検出あり）に送った入力と、実際に返った `redacted_content`。`<...>` は GitHub に push できないため伏せた値、`↵` は改行。
+`POST /v1/scan`（PII 検出あり、`-pii-categories` は指定なし）に送った入力と、実際に返った `redacted_content`。`<...>` は GitHub に push できないため伏せた値、`↵` は改行。
 
 ## シークレット（形式）
 
@@ -53,6 +53,23 @@
 | 住所（条・丁目・番地） | `北海道札幌市中央区北1条西2丁目1番地` | `[REDACTED:LOCATION]` |
 | 住所（全角数字） | `沖縄県那覇市泉崎１－２－２` | `[REDACTED:LOCATION]` |
 | 住所（都道府県なし） | `千代田区丸の内1-1-1に移転しました` | `[REDACTED:LOCATION]に移転しました` |
+
+## 日本の公的番号
+
+| 対象 | 入力 | 出力 |
+| --- | --- | --- |
+| マイナンバー | `マイナンバーは123456789018です` | `マイナンバーは[REDACTED:JP_MY_NUMBER]です` |
+| 運転免許証番号 | `運転免許証番号は123456789012です` | `運転免許証番号は[REDACTED:JP_DRIVER_LICENSE]です` |
+| 旅券番号 | `パスポート番号はTK1234567です` | `パスポート番号は[REDACTED:JP_PASSPORT]です` |
+| 基礎年金番号 | `基礎年金番号は1234-567890です` | `基礎年金番号は[REDACTED:JP_PENSION_NUMBER]です` |
+| 在留カード番号 | `在留カード番号はAB12345678CDです` | `在留カード番号は[REDACTED:JP_RESIDENCE_CARD]です` |
+| 住民票コード | `住民票コードは12345678901です` | `住民票コードは[REDACTED:JP_RESIDENT_CODE]です` |
+| 雇用保険被保険者番号 | `雇用保険被保険者番号は1234-567890-1です` | `雇用保険被保険者番号は[REDACTED:JP_EMPLOYMENT_INSURANCE]です` |
+| 健康保険証 | `保険証 記号12 番号345 保険者番号06123456` | `保険証 記号[REDACTED:JP_HEALTH_INSURANCE] 番号[REDACTED:JP_HEALTH_INSURANCE] 保険者番号[REDACTED:JP_HEALTH_INSURANCE]` |
+| 銀行口座 | `口座は三菱UFJ銀行 渋谷支店 普通 1234567です` | `口座は[REDACTED:ORGANIZATION] 普通 [REDACTED:JP_BANK_ACCOUNT]です` |
+| ゆうちょ銀行 | `ゆうちょ銀行 記号12345 番号12345678` | `[REDACTED:ORGANIZATION][REDACTED:JP_BANK_ACCOUNT] 番号[REDACTED:JP_BANK_ACCOUNT]` |
+| 区切りなし | `免許証123456789012旅券TK1234567口座番号7654321` | `免許証[REDACTED:JP_DRIVER_LICENSE]旅券[REDACTED:JP_PASSPORT]口座番号[REDACTED:JP_BANK_ACCOUNT]` |
+| 番号の種類を示す語がない | `注文番号123456789012、型番TK1234567、伝票番号1234-567890、在庫数1234567個` | `注文番号123456789012、型番TK1234567、伝票番号1234-567890、在庫数1234567個` |
 
 ## 文章
 

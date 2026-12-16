@@ -25,8 +25,11 @@ services:
       # - -pii-categories=creditcard  # クレジットカード番号
       # - -pii-categories=crypto    # 暗号資産のアドレス
       # - -pii-categories=ip        # IP アドレス
-      # - -pii-categories=bank      # 国際銀行口座番号（IBAN）
-      # - -pii-categories=nationalid  # マイナンバー
+      # - -pii-categories=bank      # 銀行口座番号、IBAN
+      # - -pii-categories=nationalid  # マイナンバー、基礎年金番号、在留カード番号、住民票コード、雇用保険被保険者番号
+      # - -pii-categories=driverlicense  # 運転免許証番号
+      # - -pii-categories=passport  # 旅券番号
+      # - -pii-categories=medical   # 健康保険証の番号
       # - -pii-categories=date      # 日付・時刻
       # - -pii-categories=nrp       # 国籍・宗教・政治的な立場
       # - -pii-categories=url       # URL（domain と同じ）

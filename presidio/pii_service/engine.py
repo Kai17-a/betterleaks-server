@@ -145,6 +145,76 @@ class JapanesePostalCodeRecognizer(PatternRecognizer):
         )
 
 
+# Japanese public numbers other than My Number. Bare, most are runs of digits
+# like any order or part number, so each pattern needs a word naming the
+# number shortly before it, found with the regex module's variable-length
+# lookbehind (context words cannot be used: see JP_PHONE_CONTEXT). The gap
+# may not hold a digit or a line break.
+_GAP = r"[^0-9０-９\n]{0,15}"
+_ALNUM_GAP = r"[^0-9０-９A-Za-z\n]{0,15}"
+
+
+def _after(words, value, gap=_GAP):
+    return rf"(?<=(?:{words}){gap}){value}"
+
+
+_D = r"(?<![0-9])"  # not after a digit
+_END = r"(?![0-9])"  # not before a digit
+
+JP_PUBLIC_NUMBERS = {
+    # entity: patterns
+    "JP_DRIVER_LICENSE": [
+        Pattern("driver license", _after("免許", rf"{_D}[0-9]{{4}}[- ]?[0-9]{{4}}[- ]?[0-9]{{4}}{_END}"), 0.65),
+    ],
+    "JP_PASSPORT": [
+        Pattern("passport", _after("旅券|パスポート", r"\b[A-Z]{2}[0-9]{7}\b", _ALNUM_GAP), 0.65),
+    ],
+    "JP_PENSION_NUMBER": [
+        Pattern("basic pension number", _after("年金", rf"{_D}[0-9]{{4}}-?[0-9]{{6}}{_END}(?!-[0-9])"), 0.65),
+    ],
+    # Two letters, eight digits and two letters is distinctive enough alone.
+    "JP_RESIDENCE_CARD": [
+        Pattern("residence card", r"\b[A-Z]{2}[0-9]{8}[A-Z]{2}\b", 0.6),
+    ],
+    "JP_RESIDENT_CODE": [
+        Pattern("resident code", _after("住民票", rf"{_D}[0-9]{{11}}{_END}"), 0.65),
+    ],
+    "JP_EMPLOYMENT_INSURANCE": [
+        Pattern("employment insurance", _after("雇用保険", rf"{_D}[0-9]{{4}}-?[0-9]{{6}}-?[0-9]{_END}"), 0.65),
+    ],
+    # The insurer number has 6 or 8 digits; the 記号 and 番号 of the insured
+    # vary by insurer and follow a mention of the card.
+    "JP_HEALTH_INSURANCE": [
+        Pattern("insurer number", _after("保険者番号", rf"{_D}(?:[0-9]{{8}}|[0-9]{{6}}){_END}"), 0.65),
+        Pattern(
+            "insured symbol and number",
+            rf"(?<=保険証[^\n]{{0,30}}(?:記号|番号)[^0-9０-９\n]{{0,5}}){_D}[0-9０-９]{{1,10}}(?![0-9０-９-])",
+            0.65,
+        ),
+    ],
+    # Seven digits after 口座 or an account type; ゆうちょ has a 5-digit
+    # symbol and an up to 8-digit number.
+    "JP_BANK_ACCOUNT": [
+        Pattern("bank account", _after("口座|普通|当座|貯蓄", rf"{_D}[0-9]{{7}}{_END}"), 0.65),
+        Pattern("japan post symbol", r"(?<=ゆうちょ[^\n]{0,20}記号[^0-9\n]{0,5})(?<![0-9])[0-9]{5}(?![0-9])", 0.65),
+        Pattern("japan post number", r"(?<=ゆうちょ[^\n]{0,30}番号[^0-9\n]{0,5})(?<![0-9])[0-9]{1,8}(?![0-9])", 0.65),
+    ],
+}
+
+
+def _public_number_recognizers():
+    return [
+        PatternRecognizer(
+            supported_entity=entity,
+            name=f"{entity.title().replace('_', '')}Recognizer",
+            patterns=patterns,
+            supported_language=LANGUAGE,
+            global_regex_flags=ASCII_REGEX_FLAGS,
+        )
+        for entity, patterns in JP_PUBLIC_NUMBERS.items()
+    ]
+
+
 # NER spans can run over quotes, brackets, punctuation and line breaks
 # ('"山田', '佐藤花子\n決定事項', '鈴木（suzuki@...'). No name, place or
 # organization contains these, so a span is cut into pieces at them.
@@ -366,6 +436,7 @@ def _pattern_recognizers():
         JapanesePostalCodeRecognizer(),
         JapaneseAddressRecognizer(),
         JapaneseOrganizationRecognizer(),
+        *_public_number_recognizers(),
     ]
     for r in recognizers:
         r.global_regex_flags = ASCII_REGEX_FLAGS
@@ -444,6 +515,20 @@ class Result:
 BLANK_MIN_SCORE = 0.4
 
 
+# Public numbers found by their own word; the phone recognizer reads some of
+# them (11 digits, 4-6-1 digits) as phone numbers too.
+PUBLIC_NUMBER_ENTITIES = {"JP_MY_NUMBER", *JP_PUBLIC_NUMBERS}
+
+
+def _drop_phone_lookalikes(results):
+    numbers = [r for r in results if r.entity_type in PUBLIC_NUMBER_ENTITIES]
+    return [
+        r
+        for r in results
+        if r.entity_type != "PHONE_NUMBER" or not any(n.start < r.end and r.start < n.end for n in numbers)
+    ]
+
+
 class PiiAnalyzer:
     """Thread-safe wrapper: one analysis at a time, chunked input."""
 
@@ -471,7 +556,7 @@ class PiiAnalyzer:
                     start, end = trim_span(chunk, r.start, r.end)
                     if start < end:
                         found.add(Result(r.entity_type, offset + start, offset + end, round(r.score, 4)))
-        return sorted(found, key=lambda r: (r.start, -r.end, r.entity_type))
+        return sorted(_drop_phone_lookalikes(found), key=lambda r: (r.start, -r.end, r.entity_type))
 
     def _nlp_artifacts(self, text):
         """Runs the NLP pipeline on text with pattern values blanked (see

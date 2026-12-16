@@ -58,8 +58,14 @@ var piiCategories = map[string][]string{
 	"nrp":        {"NRP"},
 	"url":        {"URL"},
 	"domain":     {"URL"},
-	"bank":       {"IBAN_CODE"},
-	"nationalid": {"JP_MY_NUMBER"},
+	"bank":       {"IBAN_CODE", "JP_BANK_ACCOUNT"},
+	"nationalid": {
+		"JP_MY_NUMBER", "JP_PENSION_NUMBER", "JP_RESIDENCE_CARD", "JP_RESIDENT_CODE",
+		"JP_EMPLOYMENT_INSURANCE",
+	},
+	"driverlicense": {"JP_DRIVER_LICENSE"},
+	"passport":      {"JP_PASSPORT"},
+	"medical":       {"JP_HEALTH_INSURANCE"},
 }
 
 // Category names that select every entity type.
@@ -77,7 +83,10 @@ const (
 // defaultScanCategories are what POST /v1/scan masks when the request names
 // none. Dates, URLs and nationalities are left out: they are rarely personal
 // on their own and masking them damages ordinary prompts and code.
-var defaultScanCategories = []string{"general", "phone", "email", "creditcard", "crypto", "ip", "bank", "nationalid"}
+var defaultScanCategories = []string{
+	"general", "phone", "email", "creditcard", "crypto", "ip", "bank", "nationalid",
+	"driverlicense", "passport", "medical",
+}
 
 // allPIIEntities returns every entity type of every category, sorted.
 func allPIIEntities() []string {
@@ -92,7 +101,7 @@ func allPIIEntities() []string {
 // entitiesFor returns the sorted entity types of the named categories.
 // Unknown names are an error when strict. Otherwise they are ignored, so that
 // a Kong configuration naming credentials, custom or a category the PII
-// service has no entities for (ssn, passport, ...) keeps working.
+// service has no entities for (ssn, ...) keeps working.
 func entitiesFor(categories []string, strict bool) ([]string, error) {
 	var out []string
 	for _, c := range categories {

@@ -499,3 +499,28 @@ func TestPIICategoriesOptionIsTheLimit(t *testing.T) {
 		})
 	}
 }
+
+func TestJapanesePublicNumberCategories(t *testing.T) {
+	tests := map[string][]string{
+		"nationalid":    {"JP_EMPLOYMENT_INSURANCE", "JP_MY_NUMBER", "JP_PENSION_NUMBER", "JP_RESIDENCE_CARD", "JP_RESIDENT_CODE"},
+		"driverlicense": {"JP_DRIVER_LICENSE"},
+		"passport":      {"JP_PASSPORT"},
+		"medical":       {"JP_HEALTH_INSURANCE"},
+		"bank":          {"IBAN_CODE", "JP_BANK_ACCOUNT"},
+	}
+	for category, want := range tests {
+		got, err := entitiesFor([]string{category}, true)
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("entitiesFor(%q) = %v, %v; want %v", category, got, err, want)
+		}
+		for _, e := range want {
+			if c := categoryOf(e); c != category {
+				t.Errorf("categoryOf(%q) = %q, want %q", e, c, category)
+			}
+		}
+		// Public numbers are masked by default.
+		if !slices.Contains(defaultScanCategories, category) {
+			t.Errorf("%q is not in defaultScanCategories", category)
+		}
+	}
+}

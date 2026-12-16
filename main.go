@@ -48,7 +48,7 @@ func run(logger *slog.Logger) error {
 	allowedHostsFlag := flag.String("allowed-hosts", "", "comma-separated extra host names or IPs accepted in the Host and Origin headers (localhost and loopback IPs are always accepted)")
 	piiURL := flag.String("pii-url", os.Getenv(piiURLEnv), "base URL of the PII service (presidio directory) to also mask personal data; empty disables it (env "+piiURLEnv+")")
 	piiCategoriesFlag := &listFlag{values: splitList(os.Getenv(piiCategoriesEnv))}
-	flag.Var(piiCategoriesFlag, "pii-categories", "comma-separated PII categories to mask (general, phone, email, creditcard, crypto, date, ip, nrp, url, domain, bank, nationalid, or all), repeatable; requests can select only these, and get these when they name none; unset means the built-in defaults (env "+piiCategoriesEnv+")")
+	flag.Var(piiCategoriesFlag, "pii-categories", "comma-separated PII categories to mask (general, phone, email, creditcard, crypto, date, ip, nrp, url, domain, bank, nationalid, driverlicense, passport, medical, or all), repeatable; requests can select only these, and get these when they name none; unset means the built-in defaults (env "+piiCategoriesEnv+")")
 	flag.Parse()
 
 	var pii server.PIIAnalyzer

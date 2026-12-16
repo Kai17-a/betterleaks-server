@@ -262,3 +262,52 @@ def test_address_pattern_stops_before_the_next_sentence():
     text = "住所は東京都渋谷区道玄坂1-2-3です。明日の会議室は5階です。"
     results = JapaneseAddressRecognizer().analyze(text, ["LOCATION"])
     assert [text[r.start : r.end] for r in results] == ["東京都渋谷区道玄坂1-2-3"]
+
+
+JP_IDS = [
+    ("運転免許証番号は123456789012です", "JP_DRIVER_LICENSE", "123456789012"),
+    ("免許証：第 1234 5678 9012 号", "JP_DRIVER_LICENSE", "1234 5678 9012"),
+    ("パスポート番号はTK1234567です", "JP_PASSPORT", "TK1234567"),
+    ("旅券番号：tk1234567", "JP_PASSPORT", "tk1234567"),
+    ("基礎年金番号は1234-567890です", "JP_PENSION_NUMBER", "1234-567890"),
+    ("年金手帳の番号1234567890", "JP_PENSION_NUMBER", "1234567890"),
+    ("在留カード番号はAB12345678CDです", "JP_RESIDENCE_CARD", "AB12345678CD"),
+    ("番号AB12345678CDを確認", "JP_RESIDENCE_CARD", "AB12345678CD"),
+    ("住民票コードは12345678901です", "JP_RESIDENT_CODE", "12345678901"),
+    ("雇用保険被保険者番号は1234-567890-1です", "JP_EMPLOYMENT_INSURANCE", "1234-567890-1"),
+    ("健康保険証の保険者番号は06123456です", "JP_HEALTH_INSURANCE", "06123456"),
+    ("保険証 記号12 番号345", "JP_HEALTH_INSURANCE", "12"),
+    ("保険証 記号12 番号345", "JP_HEALTH_INSURANCE", "345"),
+    ("口座は三菱UFJ銀行 渋谷支店 普通 1234567です", "JP_BANK_ACCOUNT", "1234567"),
+    ("振込先口座番号：7654321", "JP_BANK_ACCOUNT", "7654321"),
+    ("ゆうちょ銀行 記号12345 番号12345678", "JP_BANK_ACCOUNT", "12345"),
+    ("ゆうちょ銀行 記号12345 番号12345678", "JP_BANK_ACCOUNT", "12345678"),
+]
+
+
+@pytest.mark.parametrize("text,entity,value", JP_IDS)
+def test_japanese_public_numbers(analyzer, text, entity, value):
+    assert (entity, value) in found(analyzer, text)
+
+
+def test_japanese_public_numbers_are_not_phone_numbers(analyzer):
+    for text in ["住民票コードは12345678901です", "雇用保険被保険者番号は1234-567890-1です"]:
+        assert not any(t == "PHONE_NUMBER" for t, _ in found(analyzer, text))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "注文番号123456789012",  # 12 digits without 免許
+        "型番はTK1234567です",  # passport format without 旅券
+        "伝票番号1234-567890",  # pension format without 年金
+        "在庫数は1234567個",  # account format without 口座
+        "会員番号12345678901",  # resident code format without 住民票
+        "年金の受給額は月15万円です",
+        "口座を開設しました",
+    ],
+)
+def test_japanese_public_numbers_need_their_word(analyzer, text):
+    jp = {"JP_DRIVER_LICENSE", "JP_PASSPORT", "JP_PENSION_NUMBER", "JP_RESIDENT_CODE",
+          "JP_EMPLOYMENT_INSURANCE", "JP_HEALTH_INSURANCE", "JP_BANK_ACCOUNT"}
+    assert not any(t in jp for t, _ in found(analyzer, text))

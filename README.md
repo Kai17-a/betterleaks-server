@@ -85,8 +85,11 @@ curl -s -X POST http://127.0.0.1:8080/v1/scan \
 | `creditcard` | `CREDIT_CARD` | パターンとチェックサム |
 | `crypto` | `CRYPTO` | ビットコインアドレス |
 | `ip` | `IP_ADDRESS` | IPv4 / IPv6 |
-| `bank` | `IBAN_CODE` | IBAN |
-| `nationalid` | `JP_MY_NUMBER` | 12 桁とチェックデジット。「マイナンバー」「個人番号」などの語の近くにあるものだけ |
+| `bank` | `IBAN_CODE`、`JP_BANK_ACCOUNT` | IBAN。銀行口座番号は「口座」「普通」「当座」などの語の後の 7 桁、ゆうちょ銀行は記号と番号 |
+| `nationalid` | `JP_MY_NUMBER`、`JP_PENSION_NUMBER`、`JP_RESIDENCE_CARD`、`JP_RESIDENT_CODE`、`JP_EMPLOYMENT_INSURANCE` | マイナンバーは 12 桁とチェックデジットで、「マイナンバー」「個人番号」などの語の近くにあるものだけ。基礎年金番号、住民票コード、雇用保険被保険者番号は「年金」「住民票」「雇用保険」の語の後にあるものだけ。在留カード番号は形式（英字 2・数字 8・英字 2）だけで検出する |
+| `driverlicense` | `JP_DRIVER_LICENSE` | 運転免許証番号。「免許」の語の後の 12 桁 |
+| `passport` | `JP_PASSPORT` | 旅券番号。「旅券」「パスポート」の語の後の英字 2・数字 7 桁 |
+| `medical` | `JP_HEALTH_INSURANCE` | 健康保険証の保険者番号と、「保険証」の後の記号・番号 |
 | `date` | `DATE_TIME` | 日本語 NER |
 | `nrp` | `NRP` | 日本語 NER（国籍・宗教・政治的な立場） |
 | `url`、`domain` | `URL` | パターン |
