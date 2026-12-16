@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -268,6 +269,11 @@ func piiFindings(content string, ents []PIIEntity) []PIIFinding {
 	if len(ents) == 0 {
 		return out
 	}
+	// In text order, whatever order the PII service returned them in.
+	ents = slices.Clone(ents)
+	slices.SortStableFunc(ents, func(a, b PIIEntity) int {
+		return cmp.Or(cmp.Compare(a.Start, b.Start), cmp.Compare(a.End, b.End))
+	})
 	starts := lineStarts(content)
 	for _, e := range ents {
 		last := e.End - 1
