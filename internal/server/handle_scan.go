@@ -68,7 +68,7 @@ type scanRequest struct {
 	// Redact masks secrets in the findings. Nil means true.
 	Redact *bool `json:"redact"`
 	// PIICategories selects the personal data to mask. Nil means
-	// pii.DefaultScanEntities.
+	// the server's default categories.
 	PIICategories *[]string `json:"pii_categories"`
 }
 
@@ -148,8 +148,8 @@ func (h *handler) scan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "pii_categories requires PII detection, which is not enabled")
 		return
 	case req.PIICategories != nil:
-		if entities, err = pii.EntitiesFor(*req.PIICategories, true); err == nil {
-			err = pii.CheckAllowed(h.piiAllowed, *req.PIICategories)
+		if entities, err = h.piiCatalog.EntitiesFor(*req.PIICategories, true); err == nil {
+			err = h.piiCatalog.CheckAllowed(h.piiAllowed, *req.PIICategories)
 		}
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())

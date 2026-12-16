@@ -13,6 +13,7 @@ from presidio_analyzer.nlp_engine import NlpEngineProvider
 from presidio_analyzer.predefined_recognizers import IbanRecognizer, PhoneRecognizer, SpacyRecognizer
 
 from .chunking import chunks
+from .custom import add_custom_recognizers
 from .recognizers import (
     BLANK,
     JP_PHONE_CONTEXT,
@@ -27,7 +28,9 @@ from .recognizers import (
 )
 
 
-def build_analyzer() -> AnalyzerEngine:
+def build_analyzer(custom_recognizers=()) -> AnalyzerEngine:
+    """custom_recognizers (see .custom) are added next to the built-in ones.
+    Raises custom.ConfigError when one reports a built-in entity type."""
     provider = NlpEngineProvider(
         nlp_configuration={
             "nlp_engine_name": "spacy",
@@ -55,6 +58,7 @@ def build_analyzer() -> AnalyzerEngine:
     registry.add_recognizer(
         JapaneseNerRecognizer(supported_language=LANGUAGE, supported_entities=NER_ENTITIES)
     )
+    add_custom_recognizers(registry, list(custom_recognizers))
     return AnalyzerEngine(
         nlp_engine=nlp_engine, registry=registry, supported_languages=[LANGUAGE]
     )
