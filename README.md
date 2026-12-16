@@ -248,4 +248,9 @@ go test -race ./...
 # PII サービス（初回は日本語モデルのダウンロードに時間がかかる）
 docker build --target test -t betterleaks-pii-test presidio
 docker run --rm betterleaks-pii-test
+
+# API サーバーとして起動し、実際に HTTP リクエストを送るテスト
+./e2e/run.sh
 ```
+
+`./e2e/run.sh` は、2 つのイメージをビルドし、`e2e/compose.yaml` の 4 つのサーバー（PII の既定、環境変数でカテゴリを絞ったもの、PII サービスに接続できないもの、PII 検出なし）を 127.0.0.1:18080〜18083 で起動して、`go test -tags e2e ./e2e/` を実行し、終わったら止める。起動済みのサーバーに対しては `go test -tags e2e ./e2e/` だけを実行すればよい。
