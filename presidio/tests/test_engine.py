@@ -181,3 +181,84 @@ def test_address_pattern_needs_a_full_address(text):
 def test_ip_after_ascii_letters(analyzer):
     assert ("IP_ADDRESS", "192.168.10.20") in spans(analyzer, "ip192.168.10.20に接続")
     assert not any(t == "IP_ADDRESS" for t, _ in spans(analyzer, "v1.2.3.4にアップデート"))
+
+
+def covered(analyzer, text, target, threshold=0.4):
+    """Whether every character of target in text is inside some result."""
+    cov = set()
+    for r in analyzer.analyze(text, score_threshold=threshold):
+        cov.update(range(r.start, r.end))
+    i = text.index(target)
+    return set(range(i, i + len(target))) <= cov
+
+
+def test_names_in_a_numbered_list(analyzer):
+    # The NER model read these lines as one product name across the emails
+    # and phone numbers.
+    text = (
+        "勉強会の参加者\n1. 森田翔太 morita@example.com 090-1111-2222\n"
+        "2. 石井真理子 ishii@example.org 080-3333-4444\n3. 松本大輔 matsumoto@example.net 070-5555-6666"
+    )
+    got = found(analyzer, text)
+    for name in ["森田翔太", "石井真理子", "松本大輔"]:
+        assert ("PERSON", name) in got
+    for email in ["morita@example.com", "ishii@example.org", "matsumoto@example.net"]:
+        assert ("EMAIL_ADDRESS", email) in got
+
+
+def test_name_next_to_value_does_not_swallow_it(analyzer):
+    text = '{"name": "山田太郎", "phone": "090-1234-5678"}'
+    got = found(analyzer, text)
+    assert ("PERSON", "山田太郎") in got
+    assert ("PHONE_NUMBER", "090-1234-5678") in got
+
+
+def test_given_name_read_as_a_title(analyzer):
+    assert covered(analyzer, "代表社員 加藤美咲", "加藤美咲")
+
+
+@pytest.mark.parametrize(
+    "text,title",
+    [("部長の佐藤様にお伝えください", "佐藤様"), ("田中さんと鈴木先生が来ます", "鈴木先生")],
+)
+def test_real_titles_stay_out_of_names(analyzer, text, title):
+    assert not covered(analyzer, text, title)
+
+
+@pytest.mark.parametrize(
+    "text,org",
+    [
+        ("乙：合同会社テスト企画（代表社員）", "合同会社テスト企画"),
+        ("甲：株式会社サンプル商事", "株式会社サンプル商事"),
+        ("取引先はサンプル技研株式会社です", "サンプル技研株式会社"),
+        ("医療法人社団サンプル会に紹介する", "医療法人社団サンプル会"),
+        ("サンプルクリニック 院長 小林誠", "サンプルクリニック"),
+    ],
+)
+def test_organizations_by_legal_form(analyzer, text, org):
+    assert ("ORGANIZATION", org) in found(analyzer, text)
+
+
+@pytest.mark.parametrize("text", ["株式会社という形態について説明します", "クリニックを予約した", "総合病院に行きました"])
+def test_legal_form_alone_is_not_an_organization(analyzer, text):
+    got = found(analyzer, text)
+    assert not any(t == "ORGANIZATION" and v != "株式会社" for t, v in got)
+    assert not any(t == "ORGANIZATION" and "クリニック" in v for t, v in got)
+
+
+@pytest.mark.parametrize(
+    "text,address",
+    [
+        ("会場：京都府京都市下京区烏丸通七条下ル東塩小路町721-1", "京都府京都市下京区烏丸通七条下ル東塩小路町721-1"),
+        ("お届け先は東京都渋谷区道玄坂1-2-3 渋谷マンション301号室。", "東京都渋谷区道玄坂1-2-3 渋谷マンション301号室"),
+        ("東京都千代田区丸の内1-1-1サンプルビル10階", "東京都千代田区丸の内1-1-1サンプルビル10階"),
+    ],
+)
+def test_long_town_names_and_buildings(analyzer, text, address):
+    assert covered(analyzer, text, address)
+
+
+def test_address_pattern_stops_before_the_next_sentence():
+    text = "住所は東京都渋谷区道玄坂1-2-3です。明日の会議室は5階です。"
+    results = JapaneseAddressRecognizer().analyze(text, ["LOCATION"])
+    assert [text[r.start : r.end] for r in results] == ["東京都渋谷区道玄坂1-2-3"]

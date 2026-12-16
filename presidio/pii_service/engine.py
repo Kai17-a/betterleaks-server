@@ -52,9 +52,11 @@ NER_ENTITY_MAPPING = {
     "PHONE": "PHONE_NUMBER",
 }
 NER_ENTITIES = sorted(set(NER_ENTITY_MAPPING.values()))
+# TITLE_AFFIX is kept out of NER_ENTITY_MAPPING but not ignored, so that
+# JapaneseNerRecognizer can see it (see GIVEN_NAME).
 NER_LABELS_IGNORED = [
     "CARDINAL", "EVENT", "LANGUAGE", "LAW", "MONEY", "MOVEMENT", "ORDINAL",
-    "PERCENT", "PRODUCT", "QUANTITY", "TITLE_AFFIX", "WORK_OF_ART",
+    "PERCENT", "PRODUCT", "QUANTITY", "WORK_OF_ART",
 ]
 
 # The NER model reads ASCII tokens such as API keys, hashes and identifiers as
@@ -215,10 +217,16 @@ _BLOCK_UNIT = r"(?:丁目|番地|番|号|条[東西南北]?)"
 _ADDRESS_BLOCK = rf"(?:[0-9０-９]+{_BLOCK_UNIT}?|[一二三四五六七八九十]+{_BLOCK_UNIT})"
 
 
+# A building and a room or floor after the block number
+# (渋谷マンション301号室, サンプルビル10階).
+_ADDRESS_BUILDING = r"(?:[ 　]?[一-龥々ァ-ヴーA-Za-zＡ-Ｚａ-ｚ0-9０-９]{1,20}?[0-9０-９]+(?:号室|階|F|Ｆ))"
+
+
 class JapaneseAddressRecognizer(PatternRecognizer):
     """Japanese street addresses: a prefecture, one or more 市区町村郡 units,
-    a town name and a block number (東京都千代田区丸の内1-1-1,
-    北海道札幌市中央区北1条西2丁目1番地).
+    a town name, a block number and optionally a building and room
+    (東京都千代田区丸の内1-1-1, 北海道札幌市中央区北1条西2丁目1番地,
+    京都府京都市下京区烏丸通七条下ル東塩小路町721-1).
 
     The NER model misses addresses that are run together with other values
     ("...taro@example.com東京都千代田区丸の内1-1-1") or cuts them short; this
@@ -231,8 +239,11 @@ class JapaneseAddressRecognizer(PatternRecognizer):
             "jp address",
             rf"(?:{PREFECTURES})"
             rf"(?:{_ADDRESS_CHAR}{{1,8}}?(?:市|区|町|村|郡))+"
-            rf"{_ADDRESS_CHAR}{{0,10}}?"
-            rf"{_ADDRESS_BLOCK}(?:[-－‐ーの]?{_ADDRESS_BLOCK})*",
+            # Greedy, so that Kyoto's street directions (烏丸通七条下ル) are
+            # taken whole instead of ending at a kanji numeral and a unit.
+            rf"{_ADDRESS_CHAR}{{0,20}}"
+            rf"{_ADDRESS_BLOCK}(?:[-－‐ーの]?{_ADDRESS_BLOCK})*"
+            rf"{_ADDRESS_BUILDING}?",
             0.6,
         )
     ]
@@ -246,13 +257,65 @@ class JapaneseAddressRecognizer(PatternRecognizer):
         )
 
 
+_ORG_NAME_CHAR = r"[一-龥々ァ-ヴーA-Za-zＡ-Ｚａ-ｚ0-9０-９・&＆]"
+_LEGAL_FORMS = (
+    "株式会社|有限会社|合同会社|合資会社|合名会社|一般社団法人|一般財団法人|公益社団法人|公益財団法人|"
+    "医療法人社団|医療法人財団|医療法人|学校法人|社会福祉法人|特定非営利活動法人|NPO法人"
+)
+
+
+class JapaneseOrganizationRecognizer(PatternRecognizer):
+    """Organizations named with a legal form (株式会社サンプル商事, サンプル技研
+    株式会社, 合同会社テスト企画) and clinics (サンプルクリニック), which the NER
+    model often misses. Names with hiragana are left to it."""
+
+    PATTERNS = [
+        Pattern("legal form first", rf"(?:{_LEGAL_FORMS}){_ORG_NAME_CHAR}{{1,20}}", 0.6),
+        Pattern("legal form last", rf"{_ORG_NAME_CHAR}{{1,20}}?(?:株式会社|有限会社|合同会社)", 0.6),
+        Pattern("clinic", r"[一-龥々ァ-ヴーA-Za-z]{2,15}?クリニック", 0.6),
+    ]
+
+    def __init__(self, supported_language: str = LANGUAGE):
+        super().__init__(
+            supported_entity="ORGANIZATION",
+            patterns=self.PATTERNS,
+            supported_language=supported_language,
+            global_regex_flags=ASCII_REGEX_FLAGS,
+        )
+
+
+# The NER model sometimes tags a given name as a title after the surname
+# (加藤 / 美咲). Real titles hold one of these characters (様, 部長, 院長,
+# 先生, 社員, ...), so a short kanji "title" without one is taken as part of
+# the name.
+GIVEN_NAME = re.compile(r"(?!.*[様殿氏君長員役師士官主生監補佐席任事頭将帥公卿先輩])[一-龥々]{1,3}")
+
+# Before the NER model runs, values found by the pattern recognizers are
+# blanked with this character. Next to emails and phone numbers the model
+# reads whole lines as one product name and misses the names in them
+# (1. 森田翔太 morita@example.com 090-...), or runs names into the values.
+BLANK = "\u3000"
+
+
 class JapaneseNerRecognizer(SpacyRecognizer):
-    """spaCy NER with its spans cut at punctuation, ASCII tokens dropped (see
-    ASCII_NOISE) and split names joined."""
+    """spaCy NER with its spans cut at punctuation and at blanked values,
+    ASCII tokens dropped (see ASCII_NOISE), given names read as titles added
+    and split names joined."""
 
     def analyze(self, text, entities, nlp_artifacts=None):
         results = super().analyze(text, entities, nlp_artifacts)
-        pieces = [p for r in results for p in _ner_pieces(text, r)]
+        cut_text = text
+        if nlp_artifacts is not None and nlp_artifacts.tokens is not None:
+            blanked = nlp_artifacts.tokens.text
+            if len(blanked) == len(text):
+                # A blanked value ends a name, like a line break.
+                cut_text = "".join("\n" if b == BLANK and c != BLANK else c for c, b in zip(text, blanked))
+            titles = {e.start_char: e.end_char for e in nlp_artifacts.entities if e.label_ == "TITLE_AFFIX"}
+            for r in results:
+                end = titles.get(r.end)
+                if r.entity_type == "PERSON" and end and GIVEN_NAME.fullmatch(text[r.end : end]):
+                    r.end = end
+        pieces = [p for r in results for p in _ner_pieces(cut_text, r)]
         return _join_close(text, pieces)
 
 
@@ -302,6 +365,7 @@ def _pattern_recognizers():
         MyNumberRecognizer(),
         JapanesePostalCodeRecognizer(),
         JapaneseAddressRecognizer(),
+        JapaneseOrganizationRecognizer(),
     ]
     for r in recognizers:
         r.global_regex_flags = ASCII_REGEX_FLAGS
@@ -375,6 +439,11 @@ class Result:
     score: float
 
 
+# Pattern results at or above this score are blanked before NER (see BLANK);
+# the weak bare postal code and My Number patterns are not.
+BLANK_MIN_SCORE = 0.4
+
+
 class PiiAnalyzer:
     """Thread-safe wrapper: one analysis at a time, chunked input."""
 
@@ -397,8 +466,23 @@ class PiiAnalyzer:
                     language=LANGUAGE,
                     entities=entities,
                     score_threshold=score_threshold,
+                    nlp_artifacts=self._nlp_artifacts(chunk),
                 ):
                     start, end = trim_span(chunk, r.start, r.end)
                     if start < end:
                         found.add(Result(r.entity_type, offset + start, offset + end, round(r.score, 4)))
         return sorted(found, key=lambda r: (r.start, -r.end, r.entity_type))
+
+    def _nlp_artifacts(self, text):
+        """Runs the NLP pipeline on text with pattern values blanked (see
+        BLANK). Offsets stay the same since each character is replaced by one.
+        All recognizers run here regardless of the requested entities, so that
+        the NER results do not depend on them."""
+        blanked = list(text)
+        for rec in self._analyzer.registry.get_recognizers(LANGUAGE, all_fields=True):
+            if isinstance(rec, SpacyRecognizer):
+                continue
+            for r in rec.analyze(text, rec.supported_entities, None) or []:
+                if r.score >= BLANK_MIN_SCORE:
+                    blanked[r.start : r.end] = BLANK * (r.end - r.start)
+        return self._analyzer.nlp_engine.process_text("".join(blanked), LANGUAGE)

@@ -78,7 +78,7 @@ curl -s -X POST http://127.0.0.1:8080/v1/scan \
 
 | カテゴリ | 種別（`entity_type`） | 検出方法 |
 | --- | --- | --- |
-| `general` | `PERSON`、`LOCATION`、`ORGANIZATION`、`POSTAL_CODE` | 日本語 NER（固有表現抽出）。住所は、都道府県から番地までそろったものをパターンでも検出する。郵便番号は `〒` 付き、または「郵便番号」などの語の近くにあるもの |
+| `general` | `PERSON`、`LOCATION`、`ORGANIZATION`、`POSTAL_CODE` | 日本語 NER（固有表現抽出）。住所は、都道府県から番地までそろったもの（建物名と部屋番号を含む）をパターンでも検出する。組織名は、`株式会社` などの法人の種類が付いたものや `クリニック` で終わるものをパターンでも検出する。郵便番号は `〒` 付き、または「郵便番号」などの語の近くにあるもの |
 | `phone` | `PHONE_NUMBER` | 日本・米国・英国の電話番号 |
 | `email` | `EMAIL_ADDRESS` | パターン |
 | `creditcard` | `CREDIT_CARD` | パターンとチェックサム |
