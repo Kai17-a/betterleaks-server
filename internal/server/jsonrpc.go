@@ -162,7 +162,7 @@ func (h *handler) jsonrpc(w http.ResponseWriter, r *http.Request) {
 		} else {
 			// Lenient: the categories come from Kong's configuration.
 			// Those outside Options.PIICategories are dropped.
-			entities, _ = pii.EntitiesFor(*params.Anonymize, false)
+			entities, _ = h.piiCatalog.EntitiesFor(*params.Anonymize, false)
 			entities = pii.Limit(h.piiAllowed, entities)
 		}
 	}
@@ -182,7 +182,7 @@ func (h *handler) jsonrpc(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
-		return rpcResponse{JSONRPC: "2.0", ID: id, Result: sanitizeResultOf(texts, start)}, nil
+		return rpcResponse{JSONRPC: "2.0", ID: id, Result: sanitizeResultOf(h.piiCatalog, texts, start)}, nil
 	})
 	if err != nil {
 		code, msg := h.scanErrorRPC(r.Context(), err)
@@ -193,7 +193,7 @@ func (h *handler) jsonrpc(w http.ResponseWriter, r *http.Request) {
 }
 
 // sanitizeResultOf is the result of a request whose messages are texts.
-func sanitizeResultOf(texts []sanitizedMessage, start time.Time) sanitizeResult {
+func sanitizeResultOf(cats *pii.Categories, texts []sanitizedMessage, start time.Time) sanitizeResult {
 	result := sanitizeResult{
 		Text:              texts,
 		IdentifiedPII:     []string{},
@@ -204,7 +204,7 @@ func sanitizeResultOf(texts []sanitizedMessage, start time.Time) sanitizeResult 
 		for _, a := range m.AnalyzerResults {
 			category := pii.CredentialsCategory
 			if a.EntityType != pii.CredentialEntity {
-				category = pii.CategoryOf(a.EntityType)
+				category = cats.CategoryOf(a.EntityType)
 			}
 			result.IdentifiedPII = append(result.IdentifiedPII, category)
 		}

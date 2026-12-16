@@ -160,7 +160,7 @@ func must[T any](v T, err error) T {
 
 func newPIIHandlerWithCategories(t *testing.T, analyzer pii.Analyzer, categories []string) http.Handler {
 	t.Helper()
-	if err := pii.CheckCategories(categories); err != nil {
+	if err := pii.BuiltinCategories().Check(categories); err != nil {
 		t.Fatal(err)
 	}
 	return newRealHandler(t, Options{PII: analyzer, PIICategories: categories})

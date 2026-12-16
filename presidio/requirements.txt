@@ -1,3 +1,4 @@
 presidio-analyzer==2.2.366
+PyYAML==6.0.5
 spacy==3.8.21
 ja_core_news_lg @ https://github.com/explosion/spacy-models/releases/download/ja_core_news_lg-3.8.0/ja_core_news_lg-3.8.0-py3-none-any.whl

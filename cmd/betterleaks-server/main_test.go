@@ -2,8 +2,12 @@ package main
 
 import (
 	"flag"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
+
+	"betterleaks-server/internal/pii"
 )
 
 func TestListFlag(t *testing.T) {
@@ -60,5 +64,35 @@ func TestConfigFlag(t *testing.T) {
 				t.Errorf("config = %q, want %q", *path, tt.want)
 			}
 		})
+	}
+}
+
+func TestLoadPIICatalog(t *testing.T) {
+	cats, err := loadPIICatalog("")
+	if err != nil || cats != pii.BuiltinCategories() {
+		t.Fatalf("loadPIICatalog(\"\") = %v, %v; want the built-in categories", cats, err)
+	}
+
+	dir := t.TempDir()
+	good := filepath.Join(dir, "pii.yaml")
+	if err := os.WriteFile(good, []byte("recognizers:\n  - entity: EMPLOYEE_ID\n    patterns: [{regex: 'EMP-[0-9]{6}', score: 0.8}]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cats, err = loadPIICatalog(good)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := cats.EntitiesFor([]string{"custom"}, true); !slices.Equal(got, []string{"EMPLOYEE_ID"}) {
+		t.Errorf("custom = %v", got)
+	}
+
+	builtinEntity := filepath.Join(dir, "builtin.yaml")
+	if err := os.WriteFile(builtinEntity, []byte("recognizers:\n  - entity: PERSON\n    patterns: [{regex: 'x', score: 0.8}]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{builtinEntity, filepath.Join(dir, "missing.yaml")} {
+		if _, err := loadPIICatalog(path); err == nil {
+			t.Errorf("loadPIICatalog(%s) = nil error", path)
+		}
 	}
 }

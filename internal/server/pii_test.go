@@ -178,9 +178,9 @@ func TestSanitizePromptAnonymizeSelection(t *testing.T) {
 		want      []string // entities sent; nil means no call
 	}{
 		{"credentials only", []string{"credentials"}, nil},
-		{"all", []string{"all"}, pii.AllEntities()},
-		{"all and credentials", []string{"all_and_credentials"}, pii.AllEntities()},
-		{"missing", nil, pii.AllEntities()},
+		{"all", []string{"all"}, pii.BuiltinCategories().AllEntities()},
+		{"all and credentials", []string{"all_and_credentials"}, pii.BuiltinCategories().AllEntities()},
+		{"missing", nil, pii.BuiltinCategories().AllEntities()},
 		{"unsupported category", []string{"ssn", "email"}, []string{"EMAIL_ADDRESS"}},
 	}
 	for _, tt := range tests {

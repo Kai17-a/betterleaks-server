@@ -43,9 +43,12 @@ type Options struct {
 	PII pii.Analyzer
 	// PIICategories, when set, are the only PII categories masked, and the
 	// ones masked when a request names none. Nil means every category, with
-	// pii.DefaultScanEntities as the default of POST /v1/scan. Check it with
-	// pii.CheckCategories.
+	// the default categories of POST /v1/scan. Check it with
+	// PIICatalog.Check.
 	PIICategories []string
+	// PIICatalog names the categories requests select, with the custom
+	// entity types of the PII service. Nil means pii.BuiltinCategories().
+	PIICatalog *pii.Categories
 }
 
 type handler struct {
@@ -59,6 +62,7 @@ type handler struct {
 	allowedHosts map[string]struct{}
 	logger       *slog.Logger
 	pii          pii.Analyzer
+	piiCatalog   *pii.Categories
 	// piiAllowed holds the entity types of Options.PIICategories, nil for
 	// all. piiScanDefault and piiRPCDefault are masked when a request names
 	// no categories.
@@ -80,15 +84,19 @@ func newHandler(scanner scan.Scanner, opts Options) *handler {
 		allowedHosts: make(map[string]struct{}, len(opts.AllowedHosts)),
 		logger:       opts.Logger,
 		pii:          opts.PII,
+		piiCatalog:   opts.PIICatalog,
+	}
+	if h.piiCatalog == nil {
+		h.piiCatalog = pii.BuiltinCategories()
 	}
 	if opts.PIICategories != nil {
-		// Checked by pii.CheckCategories; an unknown name selects nothing.
-		h.piiAllowed, _ = pii.EntitiesFor(opts.PIICategories, false)
+		// Checked by PIICatalog.Check; an unknown name selects nothing.
+		h.piiAllowed, _ = h.piiCatalog.EntitiesFor(opts.PIICategories, false)
 		h.piiScanDefault = h.piiAllowed
 		h.piiRPCDefault = h.piiAllowed
 	} else {
-		h.piiScanDefault = pii.DefaultScanEntities()
-		h.piiRPCDefault = pii.AllEntities()
+		h.piiScanDefault = h.piiCatalog.DefaultScanEntities()
+		h.piiRPCDefault = h.piiCatalog.AllEntities()
 	}
 	if h.maxBodyBytes <= 0 {
 		h.maxBodyBytes = DefaultMaxBodyBytes

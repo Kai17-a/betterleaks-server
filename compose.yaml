@@ -34,6 +34,13 @@ services:
       # - -pii-categories=nrp       # 国籍・宗教・政治的な立場
       # - -pii-categories=url       # URL（domain と同じ）
       # - -pii-categories=domain    # ドメイン（url と同じ）
+      # - -pii-categories=custom    # pii.yaml で追加した種別（下記）
+    # Custom PII patterns (README の「独自の個人情報パターン」): mount the same
+    # file here and in the pii service, then restart both.
+    # volumes:
+    #   - ./pii.yaml:/config/pii.yaml:ro
+    # environment:
+    #   BETTERLEAKS_SERVER_PII_CONFIG: /config/pii.yaml
     ports:
       - "127.0.0.1:8080:8080"
     networks: [default, pii]
@@ -47,6 +54,10 @@ services:
     # Only betterleaks-server reaches it, and it reaches nothing: the network
     # is internal and the port is not published.
     networks: [pii]
+    # volumes:
+    #   - ./pii.yaml:/config/pii.yaml:ro
+    # environment:
+    #   PII_CUSTOM_RECOGNIZERS: /config/pii.yaml
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3000/health')"]
       interval: 10s

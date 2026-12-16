@@ -19,6 +19,7 @@ go run ./cmd/betterleaks-server -addr 127.0.0.1:9000  # アドレス変更
 | `-max-queued-scans` | `32` | 待機できるリクエスト数。超過分は 503（負の値で待機なし） |
 | `-scan-timeout` | `30s` | 1 回のスキャンの制限時間（待機時間を含む） |
 | `-config` / `BETTERLEAKS_SERVER_CONFIG` | なし | 検出ルールを定義した betterleaks の TOML ファイルのパス。指定しない場合は組み込みルールを使う（フラグが優先、[独自の検出ルール](#独自の検出ルール)） |
+| `-pii-config` / `BETTERLEAKS_SERVER_PII_CONFIG` | なし | PII サービスの独自パターンのファイル（YAML）。ここに書いた種別をカテゴリで選べるようにする（フラグが優先、`-pii-url` が必要、[独自の個人情報パターン](#独自の個人情報パターン)） |
 | `-allowed-hosts` | なし | `Host` / `Origin` で追加で受け付けるホスト名や IP（カンマ区切り） |
 | `-pii-url` / `BETTERLEAKS_SERVER_PII_URL` | なし | PII 検出サービスのベース URL（例: `http://pii:3000`）。指定すると個人情報もマスクする（フラグが優先） |
 | `-pii-categories` / `BETTERLEAKS_SERVER_PII_CATEGORIES` | なし | マスクする個人情報のカテゴリをカンマ区切りで指定する（例: `general,phone,email`、`all`）。リクエストはこの中からしか選べず、指定のないリクエストにはこのカテゴリを使う。フラグは繰り返し指定でき、指定するとこの環境変数より優先する。`-pii-url` が必要 |
@@ -143,7 +144,7 @@ curl -s -X POST http://127.0.0.1:8080/v1/scan \
 - 個人情報とシークレットの範囲が重なった場合は 1 つの目印にまとめ、シークレットのルール ID を名前に使う。NER がトークンを人名と誤認することがあるため。
 - 日本語の文章を前提にしている。英語の文章での精度は確かめていない。NER は確率的に判定するため、見逃しも誤検出もある。入力と出力の例は [docs/EXAMPLES.md](docs/EXAMPLES.md) にある。
 
-PII サービスの実測（手元の環境）: 4 KB で約 0.1 秒、100 KB で約 2 秒、1 MB で約 14 秒。メモリは約 850 MB。リクエストを 1 件ずつ処理するため、大きな本文が重なると後のリクエストは待たされる。`-scan-timeout`（既定 30 秒）にはこの待ち時間も含まれる。PII サービスは、待っているリクエストが `PII_MAX_WAITING` 件を超えた場合と、届いてから `PII_ANALYZE_TIMEOUT_SECONDS` 以内に解析が終わらない場合に 503 を返し、それ以上は解析しない。呼び出し側が諦めたリクエストの解析が溜まらないようにするため。
+PII サービスの実測（手元の環境）: 4 KB で約 0.1 秒、100 KB で約 2 秒、1 MB で約 14 秒。メモリは約 850 MB。リクエストを 1 件ずつ処理するため、大きな本文が重なると後のリクエストは待たされる。NER の前に、パターンで見つけた値（メールアドレスや電話番号など）を空白に置き換えて精度を上げている。置き換えた値がマスク対象にならない場合（その種別を選んでいない、スコアが閾値未満など）は、その下の氏名などを見逃さないよう、その区画だけ NER をもう一度実行する。そのため、選んでいない種別の値（`/v1/scan` の既定では URL など）を含む本文は、解析に最大で約 2 倍の時間がかかる。`-scan-timeout`（既定 30 秒）にはこの待ち時間も含まれる。PII サービスは、待っているリクエストが `PII_MAX_WAITING` 件を超えた場合と、届いてから `PII_ANALYZE_TIMEOUT_SECONDS` 以内に解析が終わらない場合に 503 を返し、それ以上は解析しない。呼び出し側が諦めたリクエストの解析が溜まらないようにするため。
 
 PII サービスの設定（環境変数）:
 
@@ -154,8 +155,66 @@ PII サービスの設定（環境変数）:
 | `PII_SERVICE_MAX_BODY_BYTES` | `16777216` | リクエストボディの上限 |
 | `PII_ANALYZE_TIMEOUT_SECONDS` | `30` | リクエストが届いてから解析が終わるまでの制限時間。待ち時間を含む。`-scan-timeout` 以下にする |
 | `PII_MAX_WAITING` | `8` | 実行中の解析を待てるリクエストの数。超えたリクエストは 503 |
+| `PII_CUSTOM_RECOGNIZERS` | なし | 独自パターンのファイル（YAML）のパス。[独自の個人情報パターン](#独自の個人情報パターン) |
 
 PII サービスは外部と通信しない。Presidio がメールアドレスや URL の判定に使う公開サフィックスリストは、イメージのビルド時に取得して同梱する。
+
+### 独自の個人情報パターン
+
+社員番号のような独自の個人情報は、YAML のファイルに種別、正規表現、スコアを書いて追加できる。同じファイルを PII サービスと betterleaks-server の両方に渡す。PII サービスはパターンを登録し、betterleaks-server は種別とカテゴリの対応を読み込む。組み込みの検出はそのまま使われる。
+
+```yaml
+# pii.yaml
+recognizers:
+  - entity: EMPLOYEE_ID        # 種別（英大文字・数字・_）。組み込みの種別や PASSWORD とは別の名前にする
+    category: custom           # 選ぶときのカテゴリ（省略すると custom）
+    context: [社員番号]         # 近くにあるとスコアを上げる語（省略可）
+    patterns:
+      - name: employee id      # 省略可
+        regex: 'EMP-[0-9]{6}'  # Python（regex モジュール）の正規表現
+        score: 0.8             # 0 より大きく 1 以下
+```
+
+- `category` を省略すると `custom` になる。Kong ai-sanitizer の `anonymize` で選べるのは `custom` か既存のカテゴリ名だけなので、Kong から使う場合はそのどちらかにする。`general` など既存のカテゴリ名にすると、そのカテゴリに追加される。新しい名前（例: `employee`）は `pii_categories` と、Kong を通さない JSON-RPC で選べる。
+- `all` / `all_and_credentials` には追加した種別も含まれる。`POST /v1/scan` の既定（`pii_categories` なし）には、既定のカテゴリ（`general` など）に追加した場合だけ含まれ、`custom` は含まれない。`-pii-categories` を指定したサーバーでは、その範囲外のカテゴリは選べない（`/v1/scan` は 400、JSON-RPC は無視）。
+- 正規表現は組み込みのパターンと同じく大文字小文字を区別せず、`\b` や `\w` は ASCII の英数字だけを単語の文字として扱う。スコアが `PII_SCORE_THRESHOLD`（既定 0.4）未満のパターンは、`context` の語が近くにある場合だけ検出される。
+- 独自パターンは、その種別を選んだリクエストでだけ検出に使う。選んでいないリクエストや、スコアが閾値未満のときは、組み込みの検出（氏名の NER など）に影響しない。選んだリクエストで独自パターンと氏名などが重なった場合は、独自パターンの種別でマスクされる。
+- 設定は起動時に 1 回だけ読み込む。ファイルが読めない、YAML が不正、正規表現・スコアが不正、種別が組み込みと重なる、種別が `PASSWORD`（シークレットの報告に使う）である、といった場合は、読み込んだサービスがエラーを出して起動を中止する。正規表現の文法は PII サービスだけが確認する。
+
+Docker Compose では、ファイルを両方のサービスに読み取り専用でマウントする。
+
+```yaml
+services:
+  betterleaks-server:
+    # ...
+    volumes:
+      - ./pii.yaml:/config/pii.yaml:ro
+    environment:
+      BETTERLEAKS_SERVER_PII_CONFIG: /config/pii.yaml
+  pii:
+    # ...
+    volumes:
+      - ./pii.yaml:/config/pii.yaml:ro
+    environment:
+      PII_CUSTOM_RECOGNIZERS: /config/pii.yaml
+```
+
+パターンを変えたときは PII サービスを、種別やカテゴリを追加・変更したときは両方を再起動する。イメージの再ビルドは要らない。PII サービスにない種別を betterleaks-server が要求すると、PII サービスが 400 を返し、スキャンはエラーになる。
+
+```sh
+docker compose restart pii betterleaks-server
+```
+
+カテゴリの指定例:
+
+```sh
+# 社員番号とメールアドレスをマスクする
+curl -s -X POST http://127.0.0.1:8080/v1/scan -H 'Content-Type: application/json' \
+  -d '{"content":"社員番号はEMP-123456、メールはtaro@example.com","pii_categories":["custom","email"]}'
+# => "redacted_content":"社員番号は[REDACTED:EMPLOYEE_ID]、メールは[REDACTED:EMAIL_ADDRESS]"
+```
+
+JSON-RPC（Kong ai-sanitizer）では `"anonymize": ["custom", "email"]` のように指定する。ファイルは UID 65532 から読める権限（例: `644`）にしておく。
 
 ### Host / Origin の検証
 

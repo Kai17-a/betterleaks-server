@@ -7,12 +7,12 @@ import (
 
 func TestCheckCategories(t *testing.T) {
 	for _, ok := range [][]string{{"email"}, {"general", "phone"}, {"all"}} {
-		if err := CheckCategories(ok); err != nil {
+		if err := builtin.Check(ok); err != nil {
 			t.Errorf("CheckCategories(%q) = %v", ok, err)
 		}
 	}
 	for _, bad := range [][]string{{}, {"emial"}, {"email", "credentials"}, {""}, {"all", "typo"}, {"typo", "all"}} {
-		if err := CheckCategories(bad); err == nil {
+		if err := builtin.Check(bad); err == nil {
 			t.Errorf("CheckCategories(%q) = nil, want an error", bad)
 		}
 	}
@@ -27,12 +27,12 @@ func TestJapanesePublicNumberCategories(t *testing.T) {
 		"bank":          {"IBAN_CODE", "JP_BANK_ACCOUNT"},
 	}
 	for category, want := range tests {
-		got, err := EntitiesFor([]string{category}, true)
+		got, err := builtin.EntitiesFor([]string{category}, true)
 		if err != nil || !slices.Equal(got, want) {
 			t.Errorf("EntitiesFor(%q) = %v, %v; want %v", category, got, err, want)
 		}
 		for _, e := range want {
-			if c := CategoryOf(e); c != category {
+			if c := builtin.CategoryOf(e); c != category {
 				t.Errorf("CategoryOf(%q) = %q, want %q", e, c, category)
 			}
 		}
@@ -46,15 +46,15 @@ func TestJapanesePublicNumberCategories(t *testing.T) {
 // all does not stop the check of the names after it.
 func TestEntitiesForChecksEveryName(t *testing.T) {
 	for _, cats := range [][]string{{"all", "typo"}, {"typo", "all"}, {"all_and_credentials", "typo"}} {
-		if _, err := EntitiesFor(cats, true); err == nil {
+		if _, err := builtin.EntitiesFor(cats, true); err == nil {
 			t.Errorf("EntitiesFor(%q, strict) = nil error", cats)
 		}
 	}
-	got, err := EntitiesFor([]string{"all", "typo"}, false)
-	if err != nil || !slices.Equal(got, AllEntities()) {
+	got, err := builtin.EntitiesFor([]string{"all", "typo"}, false)
+	if err != nil || !slices.Equal(got, builtin.AllEntities()) {
 		t.Errorf("EntitiesFor(all, typo, lenient) = %v, %v", got, err)
 	}
-	if got, err := EntitiesFor([]string{"email", "all"}, true); err != nil || !slices.Equal(got, AllEntities()) {
+	if got, err := builtin.EntitiesFor([]string{"email", "all"}, true); err != nil || !slices.Equal(got, builtin.AllEntities()) {
 		t.Errorf("EntitiesFor(email, all) = %v, %v", got, err)
 	}
 }

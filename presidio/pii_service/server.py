@@ -7,6 +7,10 @@ POST /analyze  {"text": str, "language": "ja", "entities": [str]?,
 GET  /health   -> {"status": "ok"}
 GET  /supportedentities -> [str]
 
+PII_CUSTOM_RECOGNIZERS names a YAML file of extra pattern recognizers (see
+.custom), read once at startup; an unreadable or invalid file stops the
+service.
+
 Request text is never logged. An analysis that cannot start or end within
 PII_ANALYZE_TIMEOUT_SECONDS of the request, or that finds PII_MAX_WAITING
 analyses already waiting, gets 503.
@@ -17,10 +21,12 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sys
 import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from .custom import ConfigError, load_custom_recognizers
 from .engine import DEFAULT_MAX_WAITING, LANGUAGE, Busy, DeadlineExceeded, PiiAnalyzer, build_analyzer
 
 DEFAULT_ADDR = "0.0.0.0"
@@ -144,8 +150,21 @@ def main():
     timeout = float(os.environ.get("PII_ANALYZE_TIMEOUT_SECONDS", DEFAULT_ANALYZE_TIMEOUT_SECONDS))
     max_waiting = int(os.environ.get("PII_MAX_WAITING", DEFAULT_MAX_WAITING))
 
-    log.info("loading model")
-    analyzer = PiiAnalyzer(build_analyzer(), max_waiting=max_waiting)
+    custom_path = os.environ.get("PII_CUSTOM_RECOGNIZERS", "")
+
+    try:
+        custom = load_custom_recognizers(custom_path) if custom_path else []
+        log.info("loading model")
+        analyzer = PiiAnalyzer(build_analyzer(custom), max_waiting=max_waiting)
+    except ConfigError as e:
+        log.error("custom recognizers: %s", e)
+        sys.exit(1)
+    if custom:
+        log.info(
+            "custom recognizers from %s: %s",
+            custom_path,
+            ", ".join(e for r in custom for e in r.supported_entities),
+        )
     # Warm up so the first request does not pay for lazy initialization.
     analyzer.analyze("山田太郎です。")
     httpd = ThreadingHTTPServer((addr, port), make_handler(analyzer, max_body, threshold, timeout))

@@ -192,10 +192,12 @@ curl -s -X POST http://127.0.0.1:8080/v1/scan \
 | `date` | `DATE_TIME` | 日付・時刻 |
 | `nrp` | `NRP` | 国籍・宗教・政治的な立場 |
 | `url`、`domain` | `URL` | URL・ドメイン名 |
-| `all` | 上のすべて | |
+| `custom`（ほか運用者が決めた名前） | 運用者が追加した種別（例: `EMPLOYEE_ID`） | サーバーの `-pii-config` で追加した独自パターン。運用者が設定した場合だけ使える |
+| `all` | 上のすべて（追加した種別を含む） | |
 
 - `POST /v1/scan` で `pii_categories` を省略すると、`date`、`nrp`、`url`（`domain`）以外のカテゴリをマスクする。`[]` を指定すると個人情報は対象にせず、PII サービスも呼ばない。未知のカテゴリ名は 400。
 - サーバーを `-pii-categories`（環境変数 `BETTERLEAKS_SERVER_PII_CATEGORIES`）付きで起動した場合、そのカテゴリが両方のエンドポイントの既定と上限になる。`pii_categories` で範囲外のカテゴリを指定すると 400、`["all"]` は範囲内のすべてを意味する。JSON-RPC の `anonymize` は、範囲外のカテゴリを無視する。
+- 独自パターンの種別は、既定のカテゴリ（`general` など）に追加された場合を除き、`pii_categories` の省略時にはマスクしない。`custom` など、そのカテゴリを指定する。
 - PII 検出が無効なサーバーでは、`pii_findings` は常に `[]` になる。
 - PII サービスが使えない場合は 503（`PII analysis failed`）を返し、マスクしていない本文は返さない。
 - 個人情報の検出は確率的な判定のため、見逃しも誤検出もある。英語の文章での精度は確かめていない。入力と出力の例は [EXAMPLES.md](EXAMPLES.md) にある。

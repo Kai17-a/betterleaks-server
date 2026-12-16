@@ -27,6 +27,7 @@ const (
 	piiURLEnv        = "BETTERLEAKS_SERVER_PII_URL"
 	piiCategoriesEnv = "BETTERLEAKS_SERVER_PII_CATEGORIES"
 	configEnv        = "BETTERLEAKS_SERVER_CONFIG"
+	piiConfigEnv     = "BETTERLEAKS_SERVER_PII_CONFIG"
 	shutdownTimeout  = 10 * time.Second
 )
 
@@ -52,7 +53,8 @@ func run(logger *slog.Logger) error {
 	piiURL := flag.String("pii-url", os.Getenv(piiURLEnv), "base URL of the PII service (presidio directory) to also mask personal data; empty disables it (env "+piiURLEnv+")")
 	piiCategoriesFlag := &listFlag{values: splitList(os.Getenv(piiCategoriesEnv))}
 	configPath := configFlag(flag.CommandLine, os.Getenv)
-	flag.Var(piiCategoriesFlag, "pii-categories", "comma-separated PII categories to mask (general, phone, email, creditcard, crypto, date, ip, nrp, url, domain, bank, nationalid, driverlicense, passport, medical, or all), repeatable; requests can select only these, and get these when they name none; unset means the built-in defaults (env "+piiCategoriesEnv+")")
+	piiConfig := flag.String("pii-config", os.Getenv(piiConfigEnv), "the PII service's custom recognizer file (YAML); its entity types become selectable in their categories (custom unless named); requires -pii-url (env "+piiConfigEnv+")")
+	flag.Var(piiCategoriesFlag, "pii-categories", "comma-separated PII categories to mask (general, phone, email, creditcard, crypto, date, ip, nrp, url, domain, bank, nationalid, driverlicense, passport, medical, the categories of -pii-config, or all), repeatable; requests can select only these, and get these when they name none; unset means the built-in defaults (env "+piiCategoriesEnv+")")
 	flag.Parse()
 
 	var analyzer pii.Analyzer
@@ -63,12 +65,19 @@ func run(logger *slog.Logger) error {
 		}
 		analyzer = a
 	}
+	piiCatalog, err := loadPIICatalog(*piiConfig)
+	if err != nil {
+		return err
+	}
+	if *piiConfig != "" && analyzer == nil {
+		return errors.New("-pii-config requires -pii-url")
+	}
 	piiCategories := piiCategoriesFlag.values
 	if len(piiCategories) > 0 {
 		if analyzer == nil {
 			return errors.New("-pii-categories requires -pii-url")
 		}
-		if err := pii.CheckCategories(piiCategories); err != nil {
+		if err := piiCatalog.Check(piiCategories); err != nil {
 			return fmt.Errorf("-pii-categories: %w", err)
 		}
 	}
@@ -106,6 +115,7 @@ func run(logger *slog.Logger) error {
 			Logger:             logger,
 			PII:                analyzer,
 			PIICategories:      piiCategories,
+			PIICatalog:         piiCatalog,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
@@ -135,6 +145,20 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 	return nil
+}
+
+// loadPIICatalog returns the built-in PII categories, with the custom entity
+// types of the file at path when it is set.
+func loadPIICatalog(path string) (*pii.Categories, error) {
+	cats := pii.BuiltinCategories()
+	if path == "" {
+		return cats, nil
+	}
+	custom, err := pii.LoadCustomEntities(path)
+	if err != nil {
+		return nil, err
+	}
+	return cats.WithCustom(custom)
 }
 
 // configFlag defines -config, whose default comes from the environment, so

@@ -306,3 +306,32 @@ def test_japanese_public_numbers_need_their_word(analyzer, text):
     jp = {"JP_DRIVER_LICENSE", "JP_PASSPORT", "JP_PENSION_NUMBER", "JP_RESIDENT_CODE",
           "JP_EMPLOYMENT_INSURANCE", "JP_HEALTH_INSURANCE", "JP_BANK_ACCOUNT"}
     assert not any(t in jp for t, _ in found(analyzer, text))
+
+
+# The address and organization patterns score 0.6. Over a higher threshold
+# they are not reported, and the values they blank must still reach the NER
+# model, which finds them with a higher score.
+@pytest.mark.parametrize(
+    "text, value",
+    [
+        ("住所は東京都千代田区丸の内1-1-1です。", "千代田区"),
+        ("取引先は株式会社山田商事です。", "山田商事"),
+    ],
+)
+def test_pattern_under_threshold_does_not_hide_ner(analyzer, text, value):
+    start = text.index(value)
+    got = analyzer.analyze(text, score_threshold=0.7)
+    assert any(r.start <= start and r.end >= start + len(value) for r in got), [
+        (r.entity_type, text[r.start : r.end], r.score) for r in got
+    ]
+
+
+def test_uncovered():
+    from types import SimpleNamespace as R
+
+    from pii_service.engine import _uncovered
+
+    results = [R(start=0, end=5), R(start=5, end=8), R(start=20, end=30)]
+    # Adjacent results cover a span together; a span sticking out is not covered.
+    assert _uncovered([(0, 8), (2, 4), (7, 9), (10, 12), (25, 30)], results) == [(7, 9), (10, 12)]
+    assert _uncovered([(1, 2)], []) == [(1, 2)]
