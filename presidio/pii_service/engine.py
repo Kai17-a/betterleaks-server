@@ -70,7 +70,10 @@ ASCII_NOISE = re.compile(r"(?=.*[0-9_=+/@])[\x21-\x7e]+")
 # is analyzed in chunks of at most this many characters (4 bytes each at most).
 CHUNK_CHARS = 10_000
 # When a chunk has to be cut inside a line, the next one starts this many
-# characters earlier so that a value on the cut is whole in one of them.
+# characters earlier so that a value on the cut is whole in one of them. After
+# a cut at a line or sentence end, the next one also starts this many earlier,
+# as context only: patterns that need a word before the value (パスポート番号は？
+# TK1234567) still see it.
 CHUNK_OVERLAP = 200
 # Cut points preferred over a hard cut, best first.
 LINE_BREAK = "\n"
@@ -479,29 +482,32 @@ def build_analyzer() -> AnalyzerEngine:
 
 
 def chunks(text: str, size: int = CHUNK_CHARS, overlap: int = CHUNK_OVERLAP):
-    """Yields (offset, chunk) pairs covering text, each at most size long.
+    """Yields (offset, chunk, context) triples covering text, each chunk at
+    most size long. Results in the first context characters of a chunk are
+    the previous chunk's and are dropped.
 
     A chunk ends after the last line break in its second half if there is
-    one, else after the last sentence end, else at size; only that last case
-    overlaps the next chunk.
+    one, else after the last sentence end, else at size. After such a cut the
+    next chunk starts overlap characters earlier as context; after a hard cut
+    it starts overlap characters earlier and keeps its results there.
     """
     n = len(text)
-    start = 0
+    start, context = 0, 0
     while start < n:
         end = start + size
         if end >= n:
-            yield start, text[start:]
+            yield start, text[start:], context
             return
         half = start + size // 2
         cut = text.rfind(LINE_BREAK, half, end)
         if cut < 0:
             cut = max(text.rfind(c, half, end) for c in SENTENCE_ENDS)
+        yield start, text[start : cut + 1 if cut >= 0 else end], context
         if cut >= 0:
-            yield start, text[start : cut + 1]
-            start = cut + 1
+            context = min(overlap, cut + 1 - half)
+            start = cut + 1 - context
         else:
-            yield start, text[start:end]
-            start = end - overlap
+            start, context = end - overlap, 0
 
 
 @dataclass(frozen=True)
@@ -611,8 +617,8 @@ class PiiAnalyzer:
 
     def _analyze(self, text, entities, score_threshold, deadline):
         found = set()
-        for offset, chunk in chunks(text):
-            if not chunk.strip():
+        for offset, chunk, context in chunks(text):
+            if not chunk[context:].strip():
                 continue
             _remaining(deadline)
             for r in self._analyzer.analyze(
@@ -623,8 +629,10 @@ class PiiAnalyzer:
                 nlp_artifacts=self._nlp_artifacts(chunk),
             ):
                 start, end = trim_span(chunk, r.start, r.end)
-                if start < end:
+                if start < end and start >= context:
                     found.add(Result(r.entity_type, offset + start, offset + end, round(r.score, 4)))
+        # The last chunk can run past the deadline too.
+        _remaining(deadline)
         return sorted(_drop_phone_lookalikes(found), key=lambda r: (r.start, -r.end, r.entity_type))
 
     def _nlp_artifacts(self, text):

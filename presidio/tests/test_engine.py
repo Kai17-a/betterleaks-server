@@ -69,21 +69,46 @@ def test_long_text_is_chunked(analyzer):
     assert any(r.entity_type == "EMAIL_ADDRESS" and text[r.start : r.end] == "taro@example.com" for r in got)
 
 
+def check_chunks(text, size, overlap):
+    """Each chunk is a slice of text at most size long, and together they
+    cover text in order."""
+    parts = list(chunks(text, size=size, overlap=overlap))
+    pos = 0
+    for o, c, context in parts:
+        assert len(c) <= size
+        assert text[o : o + len(c)] == c
+        assert 0 <= context <= overlap
+        # After a cut at a line or sentence end, the chunk goes on where the
+        # last one ended, after its context; after a hard cut, it overlaps.
+        assert o + context == pos if context else o <= pos
+        pos = o + len(c)
+    assert pos == len(text)
+    return parts
+
+
 def test_chunks_cover_text():
-    text = "a" * 25 + "\n" + "b" * 40 + "。" + "c" * 30
-    parts = list(chunks(text, size=20, overlap=5))
-    assert all(len(c) <= 20 for _, c in parts)
-    assert all(text[o : o + len(c)] == c for o, c in parts)
-    covered = set()
-    for o, c in parts:
-        covered.update(range(o, o + len(c)))
-    assert covered == set(range(len(text)))
+    check_chunks("a" * 25 + "\n" + "b" * 40 + "。" + "c" * 30, 20, 5)
 
 
 def test_hard_cut_overlaps():
-    text = "x" * 50
-    parts = list(chunks(text, size=20, overlap=5))
-    assert [o for o, _ in parts] == [0, 15, 30]
+    parts = check_chunks("x" * 50, 20, 5)
+    assert [(o, ctx) for o, _, ctx in parts] == [(0, 0), (15, 0), (30, 0)]
+
+
+def test_cut_at_a_sentence_end_keeps_context():
+    # The word before the cut stays in the next chunk as context.
+    text = "a" * 12 + "番号は？" + "TK1234567" + "b" * 30
+    parts = check_chunks(text, 20, 5)
+    o, c, context = parts[1]
+    assert context == 5 and c.startswith("a番号は？TK")
+
+
+def test_public_number_across_a_chunk_cut(analyzer):
+    # Cut right after ？, which separates 番号は from the number.
+    head = "これは長い文章です。" * 998 + "パスポート番号は？"
+    text = head + "TK1234567を確認してください。" + "これは長い文章です。" * 10
+    assert text.rfind("？", 0, 10_000) == len(head) - 1
+    assert ("JP_PASSPORT", "TK1234567") in set(spans(analyzer, text))
 
 
 def spans(analyzer, text, entity=None):

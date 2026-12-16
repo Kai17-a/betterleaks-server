@@ -124,6 +124,14 @@ func TestPresidioAnalyzerErrors(t *testing.T) {
 		{"out of range", http.StatusOK, `[{"entity_type":"PERSON","start":0,"end":99,"score":1}]`},
 		{"reversed", http.StatusOK, `[{"entity_type":"PERSON","start":3,"end":1,"score":1}]`},
 		{"no type", http.StatusOK, `[{"entity_type":"","start":0,"end":1,"score":1}]`},
+		// A 200 that is not one JSON array must not read as "nothing found".
+		{"null", http.StatusOK, `null`},
+		{"empty", http.StatusOK, ``},
+		{"object", http.StatusOK, `{}`},
+		{"string", http.StatusOK, `"` + secret + `"`},
+		{"null entity", http.StatusOK, `[null]`},
+		{"trailing data", http.StatusOK, `[] true`},
+		{"second array", http.StatusOK, `[][]`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -421,7 +429,7 @@ func TestCheckPIICategories(t *testing.T) {
 			t.Errorf("CheckPIICategories(%q) = %v", ok, err)
 		}
 	}
-	for _, bad := range [][]string{{}, {"emial"}, {"email", "credentials"}, {""}} {
+	for _, bad := range [][]string{{}, {"emial"}, {"email", "credentials"}, {""}, {"all", "typo"}, {"typo", "all"}} {
 		if err := CheckPIICategories(bad); err == nil {
 			t.Errorf("CheckPIICategories(%q) = nil, want an error", bad)
 		}
@@ -522,5 +530,21 @@ func TestJapanesePublicNumberCategories(t *testing.T) {
 		if !slices.Contains(defaultScanCategories, category) {
 			t.Errorf("%q is not in defaultScanCategories", category)
 		}
+	}
+}
+
+// all does not stop the check of the names after it.
+func TestEntitiesForChecksEveryName(t *testing.T) {
+	for _, cats := range [][]string{{"all", "typo"}, {"typo", "all"}, {"all_and_credentials", "typo"}} {
+		if _, err := entitiesFor(cats, true); err == nil {
+			t.Errorf("entitiesFor(%q, strict) = nil error", cats)
+		}
+	}
+	got, err := entitiesFor([]string{"all", "typo"}, false)
+	if err != nil || !slices.Equal(got, allPIIEntities()) {
+		t.Errorf("entitiesFor(all, typo, lenient) = %v, %v", got, err)
+	}
+	if got, err := entitiesFor([]string{"email", "all"}, true); err != nil || !slices.Equal(got, allPIIEntities()) {
+		t.Errorf("entitiesFor(email, all) = %v, %v", got, err)
 	}
 }

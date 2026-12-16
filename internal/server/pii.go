@@ -104,15 +104,20 @@ func allPIIEntities() []string {
 // service has no entities for (ssn, ...) keeps working.
 func entitiesFor(categories []string, strict bool) ([]string, error) {
 	var out []string
+	all := false
 	for _, c := range categories {
 		switch {
 		case c == categoryAll || c == categoryAllAndCredentials:
-			return allPIIEntities(), nil
+			// Checked to the end: a wrong name after all is still an error.
+			all = true
 		case piiCategories[c] != nil:
 			out = append(out, piiCategories[c]...)
 		case strict:
 			return nil, fmt.Errorf("unknown PII category %q", c)
 		}
+	}
+	if all {
+		return allPIIEntities(), nil
 	}
 	slices.Sort(out)
 	return slices.Compact(out), nil
@@ -229,12 +234,36 @@ func (p *PresidioAnalyzer) Analyze(ctx context.Context, text string, entities []
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxPresidioErrorBytes))
 		return nil, fmt.Errorf("PII service returned status %d", resp.StatusCode)
 	}
-	var results []presidioResult
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxPresidioResponseBytes)).Decode(&results); err != nil {
-		// Decoder errors can quote the response; keep the message generic.
-		return nil, errors.New("PII service returned an invalid response")
+	results, err := decodePresidioResults(io.LimitReader(resp.Body, maxPresidioResponseBytes+1))
+	if err != nil {
+		return nil, err
 	}
 	return toByteOffsets(text, results)
+}
+
+// decodePresidioResults reads a response body that must be one JSON array and
+// nothing else. Anything else, null included, is an error rather than "no
+// personal data": the content would go out unmasked.
+func decodePresidioResults(r io.Reader) ([]presidioResult, error) {
+	// Decoder errors can quote the response; keep the messages generic.
+	invalid := errors.New("PII service returned an invalid response")
+	body, err := io.ReadAll(r)
+	if err != nil {
+		return nil, errors.New("read PII service response")
+	}
+	if len(body) > maxPresidioResponseBytes {
+		return nil, errors.New("PII service response too large")
+	}
+	body = bytes.TrimSpace(body)
+	if len(body) == 0 || body[0] != '[' {
+		return nil, invalid
+	}
+	// Unmarshal, unlike a Decoder, fails on data after the value.
+	var results []presidioResult
+	if err := json.Unmarshal(body, &results); err != nil {
+		return nil, invalid
+	}
+	return results, nil
 }
 
 // toByteOffsets converts results with code point offsets into entities with

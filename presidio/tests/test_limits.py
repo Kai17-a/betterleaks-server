@@ -103,6 +103,13 @@ def test_deadline_between_chunks():
     assert analyzer.analyze("a") == []
 
 
+def test_deadline_during_last_chunk():
+    engine = StubEngine(delay=0.1)
+    with pytest.raises(DeadlineExceeded):
+        PiiAnalyzer(engine).analyze("a", deadline=time.monotonic() + 0.05)
+    assert engine.calls == 1
+
+
 def test_past_deadline_runs_nothing():
     engine = StubEngine()
     with pytest.raises(DeadlineExceeded):
