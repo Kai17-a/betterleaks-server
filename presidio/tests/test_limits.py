@@ -7,8 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from pii_service.chunking import CHUNK_CHARS
 from pii_service.engine import (
-    CHUNK_CHARS,
     Busy,
     DeadlineExceeded,
     PiiAnalyzer,
