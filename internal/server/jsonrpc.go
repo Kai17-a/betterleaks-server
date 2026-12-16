@@ -11,6 +11,9 @@ import (
 	"slices"
 	"time"
 	"unicode/utf8"
+
+	"betterleaks-server/internal/pii"
+	"betterleaks-server/internal/scan"
 )
 
 // sanitizeMethod is the JSON-RPC method Kong's ai-sanitizer plugin calls on
@@ -28,15 +31,6 @@ const (
 	// rpcServerBusy covers overload, timeouts and cancellation: the request
 	// was fine and may be retried.
 	rpcServerBusy = -32000
-)
-
-const (
-	// piiCredentials is the ai-pii-service category betterleaks findings
-	// belong to.
-	piiCredentials = "credentials"
-	// credentialEntity is the entity type ai-pii-service reports for
-	// credentials.
-	credentialEntity = "PASSWORD"
 )
 
 var rpcNullID = json.RawMessage("null")
@@ -168,8 +162,8 @@ func (h *handler) jsonrpc(w http.ResponseWriter, r *http.Request) {
 		} else {
 			// Lenient: the categories come from Kong's configuration.
 			// Those outside Options.PIICategories are dropped.
-			entities, _ = entitiesFor(*params.Anonymize, false)
-			entities = h.limitPII(entities)
+			entities, _ = pii.EntitiesFor(*params.Anonymize, false)
+			entities = pii.Limit(h.piiAllowed, entities)
 		}
 	}
 
@@ -208,9 +202,9 @@ func sanitizeResultOf(texts []sanitizedMessage, start time.Time) sanitizeResult 
 	}
 	for _, m := range result.Text {
 		for _, a := range m.AnalyzerResults {
-			category := piiCredentials
-			if a.EntityType != credentialEntity {
-				category = categoryOf(a.EntityType)
+			category := pii.CredentialsCategory
+			if a.EntityType != pii.CredentialEntity {
+				category = pii.CategoryOf(a.EntityType)
 			}
 			result.IdentifiedPII = append(result.IdentifiedPII, category)
 		}
@@ -229,7 +223,7 @@ func sanitizeResultOf(texts []sanitizedMessage, start time.Time) sanitizeResult 
 // surroundings.
 func (h *handler) sanitizeAll(ctx context.Context, msgs []sanitizeMessage, entities []string) ([]sanitizedMessage, error) {
 	var err error
-	found := make([]scanResult, len(msgs))
+	found := make([]scanned, len(msgs))
 	secrets := make(map[string]string)
 	for i, m := range msgs {
 		if *m.Text == "" {
@@ -238,13 +232,13 @@ func (h *handler) sanitizeAll(ctx context.Context, msgs []sanitizeMessage, entit
 		if found[i], err = h.scanBoth(ctx, *m.Text, "", entities); err != nil {
 			return nil, err
 		}
-		for secret, rule := range found[i].secrets {
+		for secret, rule := range found[i].Secrets {
 			if _, ok := secrets[secret]; !ok {
 				secrets[secret] = rule
 			}
 		}
 	}
-	lit := newLiterals(secrets)
+	lit := scan.NewLiterals(secrets)
 	out := make([]sanitizedMessage, 0, len(msgs))
 	for i, m := range msgs {
 		if err := ctx.Err(); err != nil {
@@ -256,7 +250,7 @@ func (h *handler) sanitizeAll(ctx context.Context, msgs []sanitizeMessage, entit
 }
 
 // sanitize masks one message with what its scan found and lit.
-func sanitize(m sanitizeMessage, found scanResult, lit *literals) sanitizedMessage {
+func sanitize(m sanitizeMessage, found scanned, lit *scan.Literals) sanitizedMessage {
 	out := sanitizedMessage{MsgID: m.MsgID, SanitizedText: *m.Text, AnalyzerResults: []analyzerResult{}}
 	if *m.Text == "" {
 		return out
@@ -272,15 +266,15 @@ func sanitize(m sanitizeMessage, found scanResult, lit *literals) sanitizedMessa
 		return runePos
 	}
 	for _, rep := range reps {
-		entity := credentialEntity
-		if rep.pii {
-			entity = rep.rule
+		entity := pii.CredentialEntity
+		if rep.PII {
+			entity = rep.Rule
 		}
 		out.AnalyzerResults = append(out.AnalyzerResults, analyzerResult{
-			Start:        toRunes(rep.start),
-			End:          toRunes(rep.end),
-			OriginalText: redacted,
-			RedactText:   rep.label,
+			Start:        toRunes(rep.Start),
+			End:          toRunes(rep.End),
+			OriginalText: scan.Redacted,
+			RedactText:   rep.Label,
 			EntityType:   entity,
 		})
 	}

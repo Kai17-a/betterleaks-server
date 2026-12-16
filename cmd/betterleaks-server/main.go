@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"time"
 
+	"betterleaks-server/internal/pii"
+	"betterleaks-server/internal/scan"
 	"betterleaks-server/internal/server"
 )
 
@@ -51,20 +53,20 @@ func run(logger *slog.Logger) error {
 	flag.Var(piiCategoriesFlag, "pii-categories", "comma-separated PII categories to mask (general, phone, email, creditcard, crypto, date, ip, nrp, url, domain, bank, nationalid, driverlicense, passport, medical, or all), repeatable; requests can select only these, and get these when they name none; unset means the built-in defaults (env "+piiCategoriesEnv+")")
 	flag.Parse()
 
-	var pii server.PIIAnalyzer
+	var analyzer pii.Analyzer
 	if *piiURL != "" {
-		a, err := server.NewPresidioAnalyzer(*piiURL, nil)
+		a, err := pii.NewPresidioAnalyzer(*piiURL, nil)
 		if err != nil {
 			return err
 		}
-		pii = a
+		analyzer = a
 	}
 	piiCategories := piiCategoriesFlag.values
 	if len(piiCategories) > 0 {
-		if pii == nil {
+		if analyzer == nil {
 			return errors.New("-pii-categories requires -pii-url")
 		}
-		if err := server.CheckPIICategories(piiCategories); err != nil {
+		if err := pii.CheckCategories(piiCategories); err != nil {
 			return fmt.Errorf("-pii-categories: %w", err)
 		}
 	}
@@ -72,7 +74,7 @@ func run(logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	scanner, err := server.NewBetterleaksScanner(ctx)
+	scanner, err := scan.NewBetterleaksScanner(ctx)
 	if err != nil {
 		return err
 	}
@@ -100,7 +102,7 @@ func run(logger *slog.Logger) error {
 			ScanTimeout:        *scanTimeout,
 			AllowedHosts:       allowedHosts,
 			Logger:             logger,
-			PII:                pii,
+			PII:                analyzer,
 			PIICategories:      piiCategories,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
@@ -111,7 +113,7 @@ func run(logger *slog.Logger) error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		logger.Info("listening", "addr", *addr, "rules", len(scanner.Rules()), "pii", pii != nil, "pii_categories", piiCategories)
+		logger.Info("listening", "addr", *addr, "rules", len(scanner.Rules()), "pii", analyzer != nil, "pii_categories", piiCategories)
 		errCh <- srv.ListenAndServe()
 	}()
 

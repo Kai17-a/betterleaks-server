@@ -4,188 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
+
+	"betterleaks-server/internal/pii"
+	"betterleaks-server/internal/scan"
 )
-
-// fakePII reports every occurrence of the values it knows.
-type fakePII struct {
-	values map[string]string // value -> entity type
-	err    error
-
-	mu    sync.Mutex
-	calls [][]string // entities of each call
-}
-
-func (f *fakePII) Analyze(_ context.Context, text string, entities []string) ([]PIIEntity, error) {
-	f.mu.Lock()
-	f.calls = append(f.calls, slices.Clone(entities))
-	f.mu.Unlock()
-	if f.err != nil {
-		return nil, f.err
-	}
-	var out []PIIEntity
-	for v, typ := range f.values {
-		if !slices.Contains(entities, typ) {
-			continue
-		}
-		for i := 0; ; {
-			j := strings.Index(text[i:], v)
-			if j < 0 {
-				break
-			}
-			out = append(out, PIIEntity{Type: typ, Start: i + j, End: i + j + len(v), Score: 0.85})
-			i += j + len(v)
-		}
-	}
-	return out, nil
-}
-
-func (f *fakePII) lastCall(t *testing.T) []string {
-	t.Helper()
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if len(f.calls) == 0 {
-		t.Fatal("PII analyzer was not called")
-	}
-	return f.calls[len(f.calls)-1]
-}
-
-func newPIIHandler(t *testing.T, pii PIIAnalyzer) http.Handler {
-	t.Helper()
-	realScannerOnce.Do(func() {
-		realScanner, realScannerErr = NewBetterleaksScanner(context.Background())
-	})
-	if realScannerErr != nil {
-		t.Fatal(realScannerErr)
-	}
-	return New(realScanner, Options{Logger: discardLogger(), PII: pii})
-}
-
-var testPII = map[string]string{
-	"山田太郎":             "PERSON",
-	"090-1234-5678":    "PHONE_NUMBER",
-	"taro@example.com": "EMAIL_ADDRESS",
-	"2026年12月16日":      "DATE_TIME",
-}
-
-func TestPresidioAnalyzer(t *testing.T) {
-	var got map[string]any
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/analyze" || r.Header.Get("Content-Type") != "application/json" {
-			http.Error(w, "bad request line", http.StatusBadRequest)
-			return
-		}
-		body, _ := io.ReadAll(r.Body)
-		_ = json.Unmarshal(body, &got)
-		// Offsets are code points, as Presidio (Python) counts them.
-		_, _ = io.WriteString(w, `[{"entity_type":"PERSON","start":0,"end":4,"score":0.85},
-			{"entity_type":"EMAIL_ADDRESS","start":9,"end":25,"score":1}]`)
-	}))
-	defer srv.Close()
-
-	a, err := NewPresidioAnalyzer(srv.URL+"/", srv.Client())
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := "山田太郎のメール taro@example.com"
-	ents, err := a.Analyze(context.Background(), text, []string{"PERSON", "EMAIL_ADDRESS"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got["text"] != text || got["language"] != "ja" {
-		t.Errorf("request = %v", got)
-	}
-	if es, _ := got["entities"].([]any); len(es) != 2 {
-		t.Errorf("entities = %v", got["entities"])
-	}
-	if len(ents) != 2 || text[ents[0].Start:ents[0].End] != "山田太郎" || text[ents[1].Start:ents[1].End] != "taro@example.com" {
-		t.Fatalf("entities = %+v", ents)
-	}
-	if ents[0].Type != "PERSON" || ents[1].Score != 1 {
-		t.Errorf("entities = %+v", ents)
-	}
-}
-
-func TestPresidioAnalyzerErrors(t *testing.T) {
-	secret := "山田太郎"
-	tests := []struct {
-		name   string
-		status int
-		body   string
-	}{
-		{"server error", http.StatusInternalServerError, `{"error":"` + secret + `"}`},
-		{"not json", http.StatusOK, `<html>` + secret},
-		{"out of range", http.StatusOK, `[{"entity_type":"PERSON","start":0,"end":99,"score":1}]`},
-		{"reversed", http.StatusOK, `[{"entity_type":"PERSON","start":3,"end":1,"score":1}]`},
-		{"no type", http.StatusOK, `[{"entity_type":"","start":0,"end":1,"score":1}]`},
-		// A 200 that is not one JSON array must not read as "nothing found".
-		{"null", http.StatusOK, `null`},
-		{"empty", http.StatusOK, ``},
-		{"object", http.StatusOK, `{}`},
-		{"string", http.StatusOK, `"` + secret + `"`},
-		{"null entity", http.StatusOK, `[null]`},
-		{"trailing data", http.StatusOK, `[] true`},
-		{"second array", http.StatusOK, `[][]`},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(tt.status)
-				_, _ = io.WriteString(w, tt.body)
-			}))
-			defer srv.Close()
-			a, err := NewPresidioAnalyzer(srv.URL, srv.Client())
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = a.Analyze(context.Background(), secret+"です", []string{"PERSON"})
-			if err == nil {
-				t.Fatal("want an error")
-			}
-			if strings.Contains(err.Error(), secret) {
-				t.Errorf("error leaks content: %v", err)
-			}
-		})
-	}
-}
-
-func TestPresidioAnalyzerDoesNotFollowRedirects(t *testing.T) {
-	var followed bool
-	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		followed = true
-		_, _ = io.WriteString(w, "[]")
-	}))
-	defer other.Close()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, other.URL+"/analyze", http.StatusTemporaryRedirect)
-	}))
-	defer srv.Close()
-	a, err := NewPresidioAnalyzer(srv.URL, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := a.Analyze(context.Background(), "山田太郎", []string{"PERSON"}); err == nil {
-		t.Error("want an error for a redirect")
-	}
-	if followed {
-		t.Error("the text was sent to the redirect target")
-	}
-}
-
-func TestNewPresidioAnalyzerRejectsBadURL(t *testing.T) {
-	for _, u := range []string{"", "localhost:3000", "ftp://host", "http://"} {
-		if _, err := NewPresidioAnalyzer(u, nil); err == nil {
-			t.Errorf("%q: want an error", u)
-		}
-	}
-}
 
 type piiScanResponse struct {
 	Detected        bool         `json:"detected"`
@@ -206,8 +33,8 @@ func scanPII(t *testing.T, h http.Handler, body string) piiScanResponse {
 }
 
 func TestScanMasksPII(t *testing.T) {
-	pii := &fakePII{values: testPII}
-	h := newPIIHandler(t, pii)
+	fake := &fakePII{values: testPII}
+	h := newPIIHandler(t, fake)
 	content := "担当は山田太郎です。\n電話は090-1234-5678、トークンは" + testSecret + "、日付は2026年12月16日。"
 	resp := scanPII(t, h, `{"content":`+string(must(json.Marshal(content)))+`}`)
 
@@ -219,8 +46,8 @@ func TestScanMasksPII(t *testing.T) {
 		t.Fatalf("response = %+v", resp)
 	}
 	// Dates and URLs are not masked by default.
-	if slices.Contains(pii.lastCall(t), "DATE_TIME") || slices.Contains(pii.lastCall(t), "URL") {
-		t.Errorf("default entities = %v", pii.lastCall(t))
+	if slices.Contains(fake.lastCall(t), "DATE_TIME") || slices.Contains(fake.lastCall(t), "URL") {
+		t.Errorf("default entities = %v", fake.lastCall(t))
 	}
 	p := resp.PIIFindings[1]
 	if p.EntityType != "PHONE_NUMBER" || p.StartLine != 2 || p.EndLine != 2 {
@@ -244,32 +71,32 @@ func TestScanPIIOnlyIsDetected(t *testing.T) {
 
 func TestScanCredentialWinsOverlap(t *testing.T) {
 	// The NER model can read a token as a name; the credential label wins.
-	pii := &fakePII{values: map[string]string{"は" + testSecret[:10]: "PERSON"}}
-	resp := scanPII(t, newPIIHandler(t, pii), `{"content":"トークンは`+testSecret+`です"}`)
+	fake := &fakePII{values: map[string]string{"は" + testSecret[:10]: "PERSON"}}
+	resp := scanPII(t, newPIIHandler(t, fake), `{"content":"トークンは`+testSecret+`です"}`)
 	if resp.RedactedContent != "トークン[REDACTED:github-pat]です" {
 		t.Errorf("redacted_content = %q", resp.RedactedContent)
 	}
 }
 
 func TestScanPIICategories(t *testing.T) {
-	pii := &fakePII{values: testPII}
-	h := newPIIHandler(t, pii)
+	fake := &fakePII{values: testPII}
+	h := newPIIHandler(t, fake)
 	resp := scanPII(t, h, `{"content":"山田太郎 taro@example.com 2026年12月16日","pii_categories":["email","date"]}`)
 	if resp.RedactedContent != "山田太郎 [REDACTED:EMAIL_ADDRESS] [REDACTED:DATE_TIME]" {
 		t.Errorf("redacted_content = %q", resp.RedactedContent)
 	}
-	if got := pii.lastCall(t); !slices.Equal(got, []string{"DATE_TIME", "EMAIL_ADDRESS"}) {
+	if got := fake.lastCall(t); !slices.Equal(got, []string{"DATE_TIME", "EMAIL_ADDRESS"}) {
 		t.Errorf("entities = %v", got)
 	}
 
 	scanPII(t, h, `{"content":"x","pii_categories":["all"]}`)
-	if got := pii.lastCall(t); !slices.Contains(got, "DATE_TIME") || !slices.Contains(got, "URL") || !slices.Contains(got, "PERSON") {
+	if got := fake.lastCall(t); !slices.Contains(got, "DATE_TIME") || !slices.Contains(got, "URL") || !slices.Contains(got, "PERSON") {
 		t.Errorf("all entities = %v", got)
 	}
 
-	n := len(pii.calls)
+	n := len(fake.calls)
 	resp = scanPII(t, h, `{"content":"山田太郎","pii_categories":[]}`)
-	if resp.RedactedContent != "山田太郎" || len(pii.calls) != n {
+	if resp.RedactedContent != "山田太郎" || len(fake.calls) != n {
 		t.Errorf("empty categories must skip PII analysis: %+v", resp)
 	}
 
@@ -317,8 +144,8 @@ func sanitizeBodyAnonymize(t *testing.T, anonymize any, texts ...string) string 
 }
 
 func TestSanitizePromptMasksPII(t *testing.T) {
-	pii := &fakePII{values: testPII}
-	h := newPIIHandler(t, pii)
+	fake := &fakePII{values: testPII}
+	h := newPIIHandler(t, fake)
 	text := "山田太郎です。電話は090-1234-5678、トークンは" + testSecret
 	resp := rpc(t, h, sanitizeBodyAnonymize(t, []string{"phone", "credentials"}, text))
 	if resp.Result == nil {
@@ -329,14 +156,14 @@ func TestSanitizePromptMasksPII(t *testing.T) {
 	if m.SanitizedText != want {
 		t.Errorf("sanitized_text = %q, want %q", m.SanitizedText, want)
 	}
-	if got := pii.lastCall(t); !slices.Equal(got, []string{"PHONE_NUMBER"}) {
+	if got := fake.lastCall(t); !slices.Equal(got, []string{"PHONE_NUMBER"}) {
 		t.Errorf("entities = %v", got)
 	}
-	if len(m.AnalyzerResults) != 2 || m.AnalyzerResults[0].EntityType != "PHONE_NUMBER" || m.AnalyzerResults[1].EntityType != credentialEntity {
+	if len(m.AnalyzerResults) != 2 || m.AnalyzerResults[0].EntityType != "PHONE_NUMBER" || m.AnalyzerResults[1].EntityType != pii.CredentialEntity {
 		t.Fatalf("analyzer_results = %+v", m.AnalyzerResults)
 	}
 	a := m.AnalyzerResults[0]
-	if string([]rune(text)[a.Start:a.End]) != "090-1234-5678" || a.OriginalText != redacted {
+	if string([]rune(text)[a.Start:a.End]) != "090-1234-5678" || a.OriginalText != scan.Redacted {
 		t.Errorf("phone result = %+v", a)
 	}
 	if !slices.Equal(resp.Result.IdentifiedPII, []string{"credentials", "phone"}) || !slices.Equal(resp.Result.AnonymizedPII, resp.Result.IdentifiedPII) {
@@ -351,25 +178,25 @@ func TestSanitizePromptAnonymizeSelection(t *testing.T) {
 		want      []string // entities sent; nil means no call
 	}{
 		{"credentials only", []string{"credentials"}, nil},
-		{"all", []string{"all"}, allPIIEntities()},
-		{"all and credentials", []string{"all_and_credentials"}, allPIIEntities()},
-		{"missing", nil, allPIIEntities()},
+		{"all", []string{"all"}, pii.AllEntities()},
+		{"all and credentials", []string{"all_and_credentials"}, pii.AllEntities()},
+		{"missing", nil, pii.AllEntities()},
 		{"unsupported category", []string{"ssn", "email"}, []string{"EMAIL_ADDRESS"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			pii := &fakePII{values: testPII}
-			resp := rpc(t, newPIIHandler(t, pii), sanitizeBodyAnonymize(t, tt.anonymize, "山田太郎です"))
+			fake := &fakePII{values: testPII}
+			resp := rpc(t, newPIIHandler(t, fake), sanitizeBodyAnonymize(t, tt.anonymize, "山田太郎です"))
 			if resp.Result == nil {
 				t.Fatalf("error: %+v", resp.Error)
 			}
 			if tt.want == nil {
-				if len(pii.calls) != 0 {
-					t.Errorf("PII analyzer called with %v", pii.calls)
+				if len(fake.calls) != 0 {
+					t.Errorf("PII analyzer called with %v", fake.calls)
 				}
 				return
 			}
-			if got := pii.lastCall(t); !slices.Equal(got, tt.want) {
+			if got := fake.lastCall(t); !slices.Equal(got, tt.want) {
 				t.Errorf("entities = %v, want %v", got, tt.want)
 			}
 		})
@@ -409,58 +236,30 @@ func TestSanitizePromptMatchesRedactedContentWithPII(t *testing.T) {
 	}
 }
 
-func must[T any](v T, err error) T {
-	if err != nil {
-		panic(err)
-	}
-	return v
-}
-
-func newPIIHandlerWithCategories(t *testing.T, pii PIIAnalyzer, categories []string) http.Handler {
-	t.Helper()
-	if err := CheckPIICategories(categories); err != nil {
-		t.Fatal(err)
-	}
-	return newRealHandler(t, Options{PII: pii, PIICategories: categories})
-}
-
-func TestCheckPIICategories(t *testing.T) {
-	for _, ok := range [][]string{{"email"}, {"general", "phone"}, {"all"}} {
-		if err := CheckPIICategories(ok); err != nil {
-			t.Errorf("CheckPIICategories(%q) = %v", ok, err)
-		}
-	}
-	for _, bad := range [][]string{{}, {"emial"}, {"email", "credentials"}, {""}, {"all", "typo"}, {"typo", "all"}} {
-		if err := CheckPIICategories(bad); err == nil {
-			t.Errorf("CheckPIICategories(%q) = nil, want an error", bad)
-		}
-	}
-}
-
 func TestPIICategoriesOptionIsTheDefault(t *testing.T) {
-	pii := &fakePII{values: testPII}
-	h := newPIIHandlerWithCategories(t, pii, []string{"email", "phone"})
+	fake := &fakePII{values: testPII}
+	h := newPIIHandlerWithCategories(t, fake, []string{"email", "phone"})
 	want := []string{"EMAIL_ADDRESS", "PHONE_NUMBER"}
 
 	resp := scanPII(t, h, `{"content":"山田太郎 taro@example.com"}`)
 	if resp.RedactedContent != "山田太郎 [REDACTED:EMAIL_ADDRESS]" {
 		t.Errorf("redacted_content = %q", resp.RedactedContent)
 	}
-	if got := pii.lastCall(t); !slices.Equal(got, want) {
+	if got := fake.lastCall(t); !slices.Equal(got, want) {
 		t.Errorf("scan entities = %v, want %v", got, want)
 	}
 
 	if r := rpc(t, h, sanitizeBodyAnonymize(t, nil, "山田太郎です")); r.Result == nil {
 		t.Fatalf("error: %+v", r.Error)
 	}
-	if got := pii.lastCall(t); !slices.Equal(got, want) {
+	if got := fake.lastCall(t); !slices.Equal(got, want) {
 		t.Errorf("sanitize entities = %v, want %v", got, want)
 	}
 }
 
 func TestPIICategoriesOptionIsTheLimit(t *testing.T) {
-	pii := &fakePII{values: testPII}
-	h := newPIIHandlerWithCategories(t, pii, []string{"email", "url"})
+	fake := &fakePII{values: testPII}
+	h := newPIIHandlerWithCategories(t, fake, []string{"email", "url"})
 
 	// /v1/scan rejects a category outside the limit instead of silently not
 	// masking it.
@@ -469,12 +268,12 @@ func TestPIICategoriesOptionIsTheLimit(t *testing.T) {
 		t.Errorf("status = %d, body = %s; want 400 naming phone", rec.Code, rec.Body)
 	}
 	scanPII(t, h, `{"content":"x","pii_categories":["all"]}`)
-	if got := pii.lastCall(t); !slices.Equal(got, []string{"EMAIL_ADDRESS", "URL"}) {
+	if got := fake.lastCall(t); !slices.Equal(got, []string{"EMAIL_ADDRESS", "URL"}) {
 		t.Errorf("all: entities = %v", got)
 	}
 	// domain has the same entity as url.
 	scanPII(t, h, `{"content":"x","pii_categories":["domain"]}`)
-	if got := pii.lastCall(t); !slices.Equal(got, []string{"URL"}) {
+	if got := fake.lastCall(t); !slices.Equal(got, []string{"URL"}) {
 		t.Errorf("domain: entities = %v", got)
 	}
 
@@ -490,63 +289,22 @@ func TestPIICategoriesOptionIsTheLimit(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			pii := &fakePII{values: testPII}
-			h := newPIIHandlerWithCategories(t, pii, []string{"email", "url"})
+			fake := &fakePII{values: testPII}
+			h := newPIIHandlerWithCategories(t, fake, []string{"email", "url"})
 			resp := rpc(t, h, sanitizeBodyAnonymize(t, tt.anonymize, "山田太郎です"))
 			if resp.Result == nil {
 				t.Fatalf("error: %+v", resp.Error)
 			}
 			if tt.want == nil {
-				if len(pii.calls) != 0 {
-					t.Errorf("PII analyzer called with %v", pii.calls)
+				if len(fake.calls) != 0 {
+					t.Errorf("PII analyzer called with %v", fake.calls)
 				}
 				return
 			}
-			if got := pii.lastCall(t); !slices.Equal(got, tt.want) {
+			if got := fake.lastCall(t); !slices.Equal(got, tt.want) {
 				t.Errorf("entities = %v, want %v", got, tt.want)
 			}
 		})
-	}
-}
-
-func TestJapanesePublicNumberCategories(t *testing.T) {
-	tests := map[string][]string{
-		"nationalid":    {"JP_EMPLOYMENT_INSURANCE", "JP_MY_NUMBER", "JP_PENSION_NUMBER", "JP_RESIDENCE_CARD", "JP_RESIDENT_CODE"},
-		"driverlicense": {"JP_DRIVER_LICENSE"},
-		"passport":      {"JP_PASSPORT"},
-		"medical":       {"JP_HEALTH_INSURANCE"},
-		"bank":          {"IBAN_CODE", "JP_BANK_ACCOUNT"},
-	}
-	for category, want := range tests {
-		got, err := entitiesFor([]string{category}, true)
-		if err != nil || !slices.Equal(got, want) {
-			t.Errorf("entitiesFor(%q) = %v, %v; want %v", category, got, err, want)
-		}
-		for _, e := range want {
-			if c := categoryOf(e); c != category {
-				t.Errorf("categoryOf(%q) = %q, want %q", e, c, category)
-			}
-		}
-		// Public numbers are masked by default.
-		if !slices.Contains(defaultScanCategories, category) {
-			t.Errorf("%q is not in defaultScanCategories", category)
-		}
-	}
-}
-
-// all does not stop the check of the names after it.
-func TestEntitiesForChecksEveryName(t *testing.T) {
-	for _, cats := range [][]string{{"all", "typo"}, {"typo", "all"}, {"all_and_credentials", "typo"}} {
-		if _, err := entitiesFor(cats, true); err == nil {
-			t.Errorf("entitiesFor(%q, strict) = nil error", cats)
-		}
-	}
-	got, err := entitiesFor([]string{"all", "typo"}, false)
-	if err != nil || !slices.Equal(got, allPIIEntities()) {
-		t.Errorf("entitiesFor(all, typo, lenient) = %v, %v", got, err)
-	}
-	if got, err := entitiesFor([]string{"email", "all"}, true); err != nil || !slices.Equal(got, allPIIEntities()) {
-		t.Errorf("entitiesFor(email, all) = %v, %v", got, err)
 	}
 }
 
@@ -554,13 +312,13 @@ func TestEntitiesForChecksEveryName(t *testing.T) {
 // deadline passes while the response is built.
 type slowPII struct{ n int }
 
-func (p slowPII) Analyze(ctx context.Context, text string, _ []string) ([]PIIEntity, error) {
+func (p slowPII) Analyze(ctx context.Context, text string, _ []string) ([]pii.Entity, error) {
 	if d, ok := ctx.Deadline(); ok {
 		time.Sleep(time.Until(d) - 20*time.Millisecond)
 	}
-	out := make([]PIIEntity, 0, p.n)
+	out := make([]pii.Entity, 0, p.n)
 	for i := 0; i < p.n && 2*i < len(text); i++ {
-		out = append(out, PIIEntity{Type: "PERSON", Start: 2 * i, End: 2*i + 1, Score: 0.85})
+		out = append(out, pii.Entity{Type: "PERSON", Start: 2 * i, End: 2*i + 1, Score: 0.85})
 	}
 	return out, nil
 }

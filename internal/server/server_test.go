@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,79 +12,9 @@ import (
 	"time"
 
 	"github.com/betterleaks/betterleaks/report"
+
+	"betterleaks-server/internal/scan"
 )
-
-// testSecret is assembled at runtime so no literal token sits in the repo.
-var testSecret = "ghp_" + "x9Kd2LmQ7vRt4Yp8" + "Zs1Wn6Bc3Hf5Jg0Aa2Ee"
-
-var (
-	realScannerOnce sync.Once
-	realScanner     *BetterleaksScanner
-	realScannerErr  error
-)
-
-func newRealHandler(t *testing.T, opts Options) http.Handler {
-	t.Helper()
-	realScannerOnce.Do(func() {
-		realScanner, realScannerErr = NewBetterleaksScanner(context.Background())
-	})
-	if realScannerErr != nil {
-		t.Fatalf("NewBetterleaksScanner: %v", realScannerErr)
-	}
-	opts.Logger = discardLogger()
-	return New(realScanner, opts)
-}
-
-func discardLogger() *slog.Logger {
-	return slog.New(slog.NewTextHandler(io.Discard, nil))
-}
-
-type fakeScanner struct {
-	findings []report.Finding
-	err      error
-	// scan, when set, replaces the canned result.
-	scan func(ctx context.Context) ([]report.Finding, error)
-}
-
-func (f fakeScanner) ScanFragment(ctx context.Context, _, _ string, _ bool) ([]report.Finding, error) {
-	if f.scan != nil {
-		return f.scan(ctx)
-	}
-	return f.findings, f.err
-}
-
-func (f fakeScanner) Rules() []Rule { return nil }
-
-func ptr[T any](v T) *T { return &v }
-
-func scanBody(t *testing.T, req scanRequest) string {
-	t.Helper()
-	b, err := json.Marshal(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(b)
-}
-
-func do(h http.Handler, method, target, contentType, body string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(method, target, strings.NewReader(body))
-	req.Host = "127.0.0.1:8080"
-	if contentType != "" {
-		req.Header.Set("Content-Type", contentType)
-	}
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	return rec
-}
-
-func decode[T any](t *testing.T, rec *httptest.ResponseRecorder) T {
-	t.Helper()
-	var v T
-	if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil {
-		t.Fatalf("decode response %q: %v", rec.Body.String(), err)
-	}
-	return v
-}
 
 func TestHealthz(t *testing.T) {
 	rec := do(newRealHandler(t, Options{}), http.MethodGet, "/healthz", "", "")
@@ -513,7 +441,7 @@ func TestScanRejectsLongPath(t *testing.T) {
 func TestScanResponseChecksContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	found := scanResult{detections: []detection{{finding: report.Finding{RuleID: "r", Secret: testSecret}}}}
+	found := scanned{Result: scan.Result{Detections: []scan.Detection{{Finding: report.Finding{RuleID: "r", Secret: testSecret}}}}}
 	if _, err := buildScanResponse(ctx, scanRequest{Content: "x"}, found); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
