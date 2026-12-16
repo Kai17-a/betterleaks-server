@@ -494,3 +494,27 @@ func TestScanConcurrent(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// The path is echoed twice in every finding, so its length is limited.
+func TestScanRejectsLongPath(t *testing.T) {
+	h := New(fakeScanner{}, Options{Logger: discardLogger()})
+	for _, tc := range []struct {
+		n    int
+		code int
+	}{{maxPathBytes, http.StatusOK}, {maxPathBytes + 1, http.StatusBadRequest}} {
+		body := scanBody(t, scanRequest{Content: "x", Path: strings.Repeat("a", tc.n)})
+		if rec := do(h, http.MethodPost, "/v1/scan", "application/json", body); rec.Code != tc.code {
+			t.Errorf("path of %d bytes: status = %d, want %d (body %s)", tc.n, rec.Code, tc.code, rec.Body.String())
+		}
+	}
+}
+
+// Building the response checks the deadline too: it is part of the scan.
+func TestScanResponseChecksContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	found := scanResult{detections: []detection{{finding: report.Finding{RuleID: "r", Secret: testSecret}}}}
+	if _, err := buildScanResponse(ctx, scanRequest{Content: "x"}, found); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+}

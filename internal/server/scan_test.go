@@ -406,3 +406,49 @@ func TestRedactMasksEverySecretInPath(t *testing.T) {
 		}
 	}
 }
+
+// Overlapping secrets of many lengths must not make the literal search return
+// a match per secret per position: the matches are merged as they are found.
+func TestLiteralsFindIsBoundedByText(t *testing.T) {
+	const period = "a1B2c3D4e5F6g7H8i9J0"
+	text := strings.Repeat(period, 400)
+	secrets := make(map[string]string)
+	for phase := range len(period) {
+		for n := minLiteralSecretBytes; n <= 200; n++ {
+			secrets[text[phase:phase+n]] = "r"
+		}
+	}
+	lit := newLiterals(secrets)
+	masks := lit.find(text)
+	if len(masks) > len(text)/minLiteralSecretBytes {
+		t.Fatalf("find returned %d masks for %d bytes", len(masks), len(text))
+	}
+	if got := lit.redact(text); got != redacted {
+		t.Fatalf("redact = %.40q, want %q", got, redacted)
+	}
+}
+
+// Merged matches keep the rule of the earliest, then longest, secret, and
+// matches that only touch stay apart.
+func TestLiteralsFindMerges(t *testing.T) {
+	lit := newLiterals(map[string]string{
+		"abcdefgh":     "r1",
+		"efghijkl":     "r2",
+		"abcdefghXYZW": "r3",
+		"mnopqrst":     "r4",
+	})
+	got := lit.find("abcdefghijkl mnopqrstabcdefghXYZW")
+	want := []mask{
+		{span: span{0, 12}, rule: "r1"},
+		{span: span{13, 21}, rule: "r4"},
+		{span: span{21, 33}, rule: "r3"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("find = %+v, want %+v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("mask %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}

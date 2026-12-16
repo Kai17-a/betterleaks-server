@@ -81,6 +81,7 @@ curl -s -X POST http://127.0.0.1:8080/v1/scan \
 - ボディ全体は既定で 1 MiB（1,048,576 バイト）まで。超えると 413。
 - 行の長さに制限はない。改行のない長い文章もそのまま送れる。
 - `path` に `.`、`./`、`a/..` など `.` に正規化される値は指定できない（400）。
+- `path` は 1024 バイトまで（超えると 400）。検出ごとに `file` と `fingerprint` に含まれるため。
 
 `path` について: ファイルの内容をスキャンする場合に、ファイル名で判定するルールや除外設定を働かせるための項目。値によっては特定のルールの検出が**抑制される**。プロンプトや会話文など、ファイルに由来しないテキストでは指定しない。第三者が決めた値をそのまま渡さない。
 
@@ -295,7 +296,7 @@ HTTP ステータスは常に 200（`Host` / `Origin` の検証による 403 を
 | フィールド | 型 | 説明 |
 | --- | --- | --- |
 | `result.text[].msg_id` | any | リクエストの `msg_id` |
-| `result.text[].sanitized_text` | string | マスク済みの本文。同じ本文を同じカテゴリで `POST /v1/scan` に送ったときの `redacted_content` と同一（[`redacted_content` の仕様](#redacted_content-の仕様)を参照） |
+| `result.text[].sanitized_text` | string | マスク済みの本文。同じ本文を同じカテゴリで `POST /v1/scan` に送ったときの `redacted_content` と同一（[`redacted_content` の仕様](#redacted_content-の仕様)を参照）。ただし、同じリクエストのほかのメッセージで見つかったシークレットも、この本文にそのまま現れればマスクする |
 | `result.text[].analyzer_results` | array | 置き換えた箇所の一覧。位置の昇順。なければ `[]` |
 | `analyzer_results[].start`、`end` | integer | 元の本文で置き換えた範囲。0 始まりの**コードポイント**位置で、`end` は含まない |
 | `analyzer_results[].original_text` | string | 常に `"REDACTED"`。生のシークレットや個人情報は返さない |
@@ -382,6 +383,7 @@ HTTP ステータスは常に 200（`Host` / `Origin` の検証による 403 を
 | 400 | `request body must contain a single JSON object` | JSON オブジェクトの後ろに余分なデータがある | 不可 |
 | 400 | `content is required` | `content` がない、または空文字 | 不可 |
 | 400 | `path must name a file` | `path` が `.` に正規化される | 不可 |
+| 400 | `path must be at most 1024 bytes` | `path` が 1024 バイトを超える | 不可 |
 | 400 | `unknown PII category "<名前>"` | `pii_categories` に未知のカテゴリがある | 不可 |
 | 400 | `PII category "<名前>" is not enabled on this server` | `pii_categories` に、サーバーの `-pii-categories` の範囲外のカテゴリがある | 不可 |
 | 400 | `pii_categories requires PII detection, which is not enabled` | PII 検出が無効なサーバーに `pii_categories` を指定した | 不可 |

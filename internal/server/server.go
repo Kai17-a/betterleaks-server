@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"mime"
@@ -26,6 +27,13 @@ const (
 	DefaultMaxQueuedScans           = 32
 	DefaultScanTimeout              = 30 * time.Second
 )
+
+// maxPathBytes limits the path of POST /v1/scan. Every finding echoes it twice
+// (file and fingerprint), so the response grows with it times the findings.
+const maxPathBytes = 1024
+
+// checkEvery is how many findings are built between checks of the deadline.
+const checkEvery = 256
 
 const (
 	// redactPercent fully masks secrets when redaction is requested.
@@ -294,6 +302,10 @@ func (h *handler) scan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "path must name a file")
 		return
 	}
+	if len(req.Path) > maxPathBytes {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("path must be at most %d bytes", maxPathBytes))
+		return
+	}
 
 	var entities []string
 	switch {
@@ -326,7 +338,7 @@ func (h *handler) scan(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), h.scanTimeout)
 	defer cancel()
 
-	found, err := h.scanQueued(ctx, req.Content, req.Path, entities)
+	resp, err := h.scanAndRespond(ctx, req, entities)
 	if err != nil {
 		if r.Context().Err() != nil {
 			writeError(w, http.StatusServiceUnavailable, "scan canceled")
@@ -348,22 +360,52 @@ func (h *handler) scan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "scan failed")
 		return
 	}
+	writeJSON(w, http.StatusOK, resp)
+}
 
+// scanAndRespond scans the content of req and builds the response, both in a
+// scan slot: building it (masking, findings) grows with the content too.
+func (h *handler) scanAndRespond(ctx context.Context, req scanRequest, entities []string) (scanResponse, error) {
+	release, err := h.acquireSlot(ctx)
+	if err != nil {
+		return scanResponse{}, err
+	}
+	defer release()
+	found, err := h.scanBoth(ctx, req.Content, req.Path, entities)
+	if err != nil {
+		return scanResponse{}, err
+	}
+	return buildScanResponse(ctx, req, found)
+}
+
+// buildScanResponse turns what a scan found into the response. It stops with
+// the context's error once the context is done.
+func buildScanResponse(ctx context.Context, req scanRequest, found scanResult) (scanResponse, error) {
 	redact := req.Redact == nil || *req.Redact
 	lit := newLiterals(found.secrets)
+	// Every finding has the same file; mask the secrets in it once.
+	files := make(map[string]string)
 	findings := make([]Finding, 0, len(found.detections))
-	for _, d := range found.detections {
-		findings = append(findings, toFinding(d.finding, redact, lit))
+	for i, d := range found.detections {
+		if i%checkEvery == 0 {
+			if err := ctx.Err(); err != nil {
+				return scanResponse{}, err
+			}
+		}
+		findings = append(findings, toFinding(d.finding, redact, lit, files))
+	}
+	if err := ctx.Err(); err != nil {
+		return scanResponse{}, err
 	}
 	pii := piiFindings(req.Content, found.pii)
-	writeJSON(w, http.StatusOK, scanResponse{
+	return scanResponse{
 		Detected:        len(findings) > 0 || len(pii) > 0,
 		RedactedContent: redactContent(req.Content, found, lit),
 		Findings:        findings,
 		Count:           len(findings),
 		PIIFindings:     pii,
 		PIICount:        len(pii),
-	})
+	}, nil
 }
 
 // admit takes a place among the requests that are scanning or waiting to
@@ -383,16 +425,20 @@ type piiError struct{ err error }
 func (e *piiError) Error() string { return "PII analysis: " + e.err.Error() }
 func (e *piiError) Unwrap() error { return e.err }
 
-// scanQueued waits for a scan slot and then scans content for secrets and,
-// when entities is not empty, for personal data of those types. The two run
-// side by side.
-func (h *handler) scanQueued(ctx context.Context, content, path string, entities []string) (scanResult, error) {
+// acquireSlot waits for a scan slot. Call release when done with it.
+func (h *handler) acquireSlot(ctx context.Context) (release func(), err error) {
 	select {
 	case h.scanSlots <- struct{}{}:
-		defer func() { <-h.scanSlots }()
+		return func() { <-h.scanSlots }, nil
 	case <-ctx.Done():
-		return scanResult{}, ctx.Err()
+		return nil, ctx.Err()
 	}
+}
+
+// scanBoth scans content for secrets and, when entities is not empty, for
+// personal data of those types. The two run side by side. The caller holds a
+// scan slot.
+func (h *handler) scanBoth(ctx context.Context, content, path string, entities []string) (scanResult, error) {
 	if h.pii == nil || len(entities) == 0 {
 		return scanContent(ctx, h.scanner, content, path)
 	}
@@ -426,12 +472,18 @@ func (h *handler) scanQueued(ctx context.Context, content, path string, entities
 	return res, nil
 }
 
-func toFinding(f report.Finding, redact bool, lit *literals) Finding {
+// toFinding converts a library finding. files caches the redacted file names.
+func toFinding(f report.Finding, redact bool, lit *literals, files map[string]string) Finding {
 	confidence := f.Attributes[confidenceAttr]
 	if redact {
 		// The caller-supplied path is echoed in file and fingerprint; mask
 		// every detected secret there in case the path itself contains one.
-		f.File = lit.redact(f.File)
+		file, ok := files[f.File]
+		if !ok {
+			file = lit.redact(f.File)
+			files[f.File] = file
+		}
+		f.File = file
 		f.Fingerprint = lit.redact(f.Fingerprint)
 		if f.Secret != "" {
 			f.File = strings.ReplaceAll(f.File, f.Secret, redacted)

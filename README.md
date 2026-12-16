@@ -144,7 +144,7 @@ DNS リバインディングなどブラウザ経由のアクセスを防ぐた�
 | フィールド | 型 | 説明 |
 | --- | --- | --- |
 | `content` | string | 必須。スキャン対象の文字列 |
-| `path` | string | 任意。パス依存のルール・許可リストに使う仮想ファイル名。`.` に正規化される値（`.`、`a/..` など）は不可 |
+| `path` | string | 任意。パス依存のルール・許可リストに使う仮想ファイル名。`.` に正規化される値（`.`、`a/..` など）と 1024 バイトを超える値は不可 |
 | `redact` | bool | 任意。既定は `true` で、`findings` の `secret` と `match` を `REDACTED` に置換する。`false` で生の値を返す |
 | `pii_categories` | string[] | 任意。マスクする個人情報のカテゴリ。`["all"]` で全部、`[]` で個人情報を対象にしない。PII 検出が有効なときだけ指定できる |
 
@@ -225,7 +225,7 @@ plugins:
       skip_logging_sanitized_items: true
 ```
 
-- 各メッセージの `sanitized_text` は、同じ本文を同じカテゴリで `POST /v1/scan` に送ったときの `redacted_content` と同一。
+- 各メッセージの `sanitized_text` は、同じ本文を同じカテゴリで `POST /v1/scan` に送ったときの `redacted_content` と同一。ただし、同じリクエストのほかのメッセージで見つかったシークレットも、そのまま現れればマスクする。
 - シークレットは常に betterleaks のルールでマスクする。PII 検出が有効なら、`params.anonymize` で指定したカテゴリの個人情報もマスクする（`all` / `all_and_credentials` で全部。`anonymize` がなければ全部。対応していないカテゴリは無視する）。`custom_patterns` と `options` は無視する。
 - 応答に生のシークレットや個人情報は含まない。`analyzer_results[].original_text` は常に `"REDACTED"` のため、Kong の `recover_redacted` は使えない（`false` にする）。
 - エラーも HTTP 200 で返し、JSON-RPC の `error` に入れる。`id` はリクエストの値をそのまま返す。
