@@ -7,7 +7,7 @@ betterleaks-server と PII サービスをコンテナで起動し、HTTP リク
 go test -tags e2e ./e2e/       # 起動済みのサーバーに対して実行
 ```
 
-GitHub Actions では `.github/workflows/e2e.yml` が、Pull Request ごと（Markdown と `docs/` だけの変更を除く）と手動実行で実行する。
+GitHub Actions では `.github/workflows/integration.yml` の `e2e` ジョブが、Pull Request ごと（Markdown と `docs/` だけの変更を除く）と手動実行で実行する。
 
 ## サーバー
 
