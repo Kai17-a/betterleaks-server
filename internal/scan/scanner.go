@@ -79,6 +79,12 @@ func (s *BetterleaksScanner) ScanFragment(ctx context.Context, text, path string
 		}
 	}
 
+	// The config's prefilter (global [[allowlists]] on paths and the like)
+	// is deliberately not evaluated: path comes from the sender, so a
+	// prefilter would let it skip masking for a whole content. Only
+	// allowlists applied to a finding (regexes, stopwords, rule allowlists)
+	// take effect.
+	//
 	// DetectContext is used instead of Run: Run mutates detector-level state
 	// (ValidationCounts, the legacy findings slice) without locking, so it
 	// cannot be shared across concurrent requests. DetectContext only touches
@@ -112,8 +118,9 @@ func loadConfig(path string) (*config.Config, error) {
 		// A secret scanner without rules would pass every secret through.
 		return nil, fmt.Errorf("load config %s: no rules defined", path)
 	}
-	// The detector compiles the filters too, but exits the process when
-	// they are invalid; compiling them here turns that into an error.
+	// The detector compiles the prefilter too, but exits the process when it
+	// is invalid; compiling it here turns that into an error. The finding
+	// filters compile lazily inside the library and cannot be checked here.
 	if err := cfg.CompileFilters(nil); err != nil {
 		return nil, fmt.Errorf("load config %s: %w", path, err)
 	}

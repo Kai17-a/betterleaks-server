@@ -113,3 +113,32 @@ func TestNewBetterleaksScannerInvalidConfig(t *testing.T) {
 		})
 	}
 }
+
+// Global path allowlists (the config's prefilter) are not applied: the path
+// comes from the sender, and a filter in front of an LLM must not let it turn
+// masking off. This holds for the built-in rules and for a config file.
+func TestPathAllowlistsAreNotApplied(t *testing.T) {
+	custom := writeConfig(t, "[[allowlists]]\npaths = ['^ignore[.]txt$']\n"+employeeRule)
+	tests := []struct {
+		name, config, path, text, rule string
+	}{
+		{"config file", custom, "ignore.txt", "id EMP-123456", "employee-id"},
+		{"built-in", "", "package-lock.json", "token " + githubToken, "github-pat"},
+		{"built-in image", "", "logo.png", "token " + githubToken, "github-pat"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, err := NewBetterleaksScanner(context.Background(), tt.config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := Content(context.Background(), s, tt.text, tt.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Masks) == 0 || res.Masks[0].Rule != tt.rule {
+				t.Errorf("masks = %v, want a %s match in %s", res.Masks, tt.rule, tt.path)
+			}
+		})
+	}
+}
