@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -62,16 +63,22 @@ type scanRequest struct {
 	Path    string `json:"path"`
 	// Redact masks secrets in the findings. Nil means true.
 	Redact *bool `json:"redact"`
+	// PIICategories selects the personal data to mask. Nil means
+	// defaultScanCategories.
+	PIICategories *[]string `json:"pii_categories"`
 }
 
 type scanResponse struct {
-	// Detected reports whether any secret was found.
+	// Detected reports whether any secret or personal data was found.
 	Detected bool `json:"detected"`
 	// RedactedContent is the content with every detected secret replaced by
-	// a "[REDACTED:<rule id>]" placeholder.
-	RedactedContent string    `json:"redacted_content"`
-	Findings        []Finding `json:"findings"`
-	Count           int       `json:"count"`
+	// a "[REDACTED:<rule id>]" placeholder and all personal data by
+	// "[REDACTED:<entity type>]".
+	RedactedContent string       `json:"redacted_content"`
+	Findings        []Finding    `json:"findings"`
+	Count           int          `json:"count"`
+	PIIFindings     []PIIFinding `json:"pii_findings"`
+	PIICount        int          `json:"pii_count"`
 }
 
 type rulesResponse struct {
@@ -103,6 +110,13 @@ type Options struct {
 	AllowedHosts []string
 	// Logger receives access logs. Nil means slog.Default().
 	Logger *slog.Logger
+	// PII, when set, also finds personal data. Its failure fails the scan.
+	PII PIIAnalyzer
+	// PIICategories, when set, are the only PII categories masked, and the
+	// ones masked when a request names none. Nil means every category, with
+	// defaultScanCategories as the default of POST /v1/scan. Check it with
+	// CheckPIICategories.
+	PIICategories []string
 }
 
 type handler struct {
@@ -115,6 +129,13 @@ type handler struct {
 	scanSlots    chan struct{}
 	allowedHosts map[string]struct{}
 	logger       *slog.Logger
+	pii          PIIAnalyzer
+	// piiAllowed holds the entity types of Options.PIICategories, nil for
+	// all. piiScanDefault and piiRPCDefault are masked when a request names
+	// no categories.
+	piiAllowed     []string
+	piiScanDefault []string
+	piiRPCDefault  []string
 }
 
 // New returns the API handler.
@@ -129,6 +150,16 @@ func newHandler(scanner Scanner, opts Options) *handler {
 		scanTimeout:  opts.ScanTimeout,
 		allowedHosts: make(map[string]struct{}, len(opts.AllowedHosts)),
 		logger:       opts.Logger,
+		pii:          opts.PII,
+	}
+	if opts.PIICategories != nil {
+		// Checked by CheckPIICategories; an unknown name selects nothing.
+		h.piiAllowed, _ = entitiesFor(opts.PIICategories, false)
+		h.piiScanDefault = h.piiAllowed
+		h.piiRPCDefault = h.piiAllowed
+	} else {
+		h.piiScanDefault, _ = entitiesFor(defaultScanCategories, true)
+		h.piiRPCDefault = allPIIEntities()
 	}
 	if h.maxBodyBytes <= 0 {
 		h.maxBodyBytes = DefaultMaxBodyBytes
@@ -264,6 +295,24 @@ func (h *handler) scan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var entities []string
+	switch {
+	case req.PIICategories != nil && h.pii == nil:
+		writeError(w, http.StatusBadRequest, "pii_categories requires PII detection, which is not enabled")
+		return
+	case req.PIICategories != nil:
+		if entities, err = entitiesFor(*req.PIICategories, true); err == nil {
+			err = h.checkPIIAllowed(*req.PIICategories)
+		}
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		entities = h.limitPII(entities)
+	case h.pii != nil:
+		entities = slices.Clone(h.piiScanDefault)
+	}
+
 	// Join the queue only once the request is fully read and validated: a
 	// client that sends its body slowly must not be able to hold a place.
 	release, ok := h.admit()
@@ -277,7 +326,7 @@ func (h *handler) scan(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), h.scanTimeout)
 	defer cancel()
 
-	found, err := h.scanQueued(ctx, req.Content, req.Path)
+	found, err := h.scanQueued(ctx, req.Content, req.Path, entities)
 	if err != nil {
 		if r.Context().Err() != nil {
 			writeError(w, http.StatusServiceUnavailable, "scan canceled")
@@ -285,6 +334,12 @@ func (h *handler) scan(w http.ResponseWriter, r *http.Request) {
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			writeError(w, http.StatusServiceUnavailable, "scan timed out")
+			return
+		}
+		if errors.As(err, new(*piiError)) {
+			// Fail closed: without PII analysis the content is not masked.
+			h.logger.Error("PII analysis failed", "error", err)
+			writeError(w, http.StatusServiceUnavailable, "PII analysis failed")
 			return
 		}
 		// The error text is not returned or logged with details beyond its
@@ -300,11 +355,14 @@ func (h *handler) scan(w http.ResponseWriter, r *http.Request) {
 	for _, d := range found.detections {
 		findings = append(findings, toFinding(d.finding, redact, lit))
 	}
+	pii := piiFindings(req.Content, found.pii)
 	writeJSON(w, http.StatusOK, scanResponse{
-		Detected:        len(findings) > 0,
+		Detected:        len(findings) > 0 || len(pii) > 0,
 		RedactedContent: redactContent(req.Content, found, lit),
 		Findings:        findings,
 		Count:           len(findings),
+		PIIFindings:     pii,
+		PIICount:        len(pii),
 	})
 }
 
@@ -319,15 +377,53 @@ func (h *handler) admit() (release func(), ok bool) {
 	}
 }
 
-// scanQueued waits for a scan slot and then scans content.
-func (h *handler) scanQueued(ctx context.Context, content, path string) (scanResult, error) {
+// piiError marks a failure of the PII analyzer.
+type piiError struct{ err error }
+
+func (e *piiError) Error() string { return "PII analysis: " + e.err.Error() }
+func (e *piiError) Unwrap() error { return e.err }
+
+// scanQueued waits for a scan slot and then scans content for secrets and,
+// when entities is not empty, for personal data of those types. The two run
+// side by side.
+func (h *handler) scanQueued(ctx context.Context, content, path string, entities []string) (scanResult, error) {
 	select {
 	case h.scanSlots <- struct{}{}:
 		defer func() { <-h.scanSlots }()
 	case <-ctx.Done():
 		return scanResult{}, ctx.Err()
 	}
-	return scanContent(ctx, h.scanner, content, path)
+	if h.pii == nil || len(entities) == 0 {
+		return scanContent(ctx, h.scanner, content, path)
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type piiResult struct {
+		ents []PIIEntity
+		err  error
+	}
+	piiDone := make(chan piiResult, 1)
+	go func() {
+		ents, err := h.pii.Analyze(ctx, content, entities)
+		piiDone <- piiResult{ents, err}
+	}()
+
+	res, err := scanContent(ctx, h.scanner, content, path)
+	if err != nil {
+		cancel()
+		<-piiDone
+		return scanResult{}, err
+	}
+	p := <-piiDone
+	if p.err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return scanResult{}, ctxErr
+		}
+		return scanResult{}, &piiError{p.err}
+	}
+	res.pii = p.ents
+	return res, nil
 }
 
 func toFinding(f report.Finding, redact bool, lit *literals) Finding {

@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"slices"
 	"time"
 	"unicode/utf8"
 )
@@ -59,10 +60,13 @@ type rpcResponse struct {
 	Error   *rpcError       `json:"error,omitempty"`
 }
 
-// sanitizeParams keeps only what is used: anonymize, custom_patterns and
-// options are ignored because detection always uses the betterleaks rules.
+// sanitizeParams keeps only what is used: custom_patterns and options are
+// ignored. Credentials are always masked with the betterleaks rules; anonymize
+// selects the personal data to mask when PII detection is enabled, and nil
+// means all of it.
 type sanitizeParams struct {
-	Text []sanitizeMessage `json:"text"`
+	Text      []sanitizeMessage `json:"text"`
+	Anonymize *[]string         `json:"anonymize"`
 }
 
 type sanitizeMessage struct {
@@ -157,6 +161,17 @@ func (h *handler) jsonrpc(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var entities []string
+	if h.pii != nil {
+		if params.Anonymize == nil {
+			entities = slices.Clone(h.piiRPCDefault)
+		} else {
+			// Lenient: the categories come from Kong's configuration.
+			// Those outside Options.PIICategories are dropped.
+			entities, _ = entitiesFor(*params.Anonymize, false)
+			entities = h.limitPII(entities)
+		}
+	}
 
 	release, ok := h.admit()
 	if !ok {
@@ -175,7 +190,7 @@ func (h *handler) jsonrpc(w http.ResponseWriter, r *http.Request) {
 		DetectedLanguages: []string{},
 	}
 	for _, m := range params.Text {
-		out, err := h.sanitize(ctx, m)
+		out, err := h.sanitize(ctx, m, entities)
 		if err != nil {
 			code, msg := h.scanErrorRPC(r.Context(), err)
 			writeRPCError(w, id, code, msg)
@@ -184,24 +199,29 @@ func (h *handler) jsonrpc(w http.ResponseWriter, r *http.Request) {
 		result.Text = append(result.Text, out)
 	}
 	for _, m := range result.Text {
-		if len(m.AnalyzerResults) > 0 {
-			result.IdentifiedPII = []string{piiCredentials}
-			result.AnonymizedPII = []string{piiCredentials}
-			break
+		for _, a := range m.AnalyzerResults {
+			category := piiCredentials
+			if a.EntityType != credentialEntity {
+				category = categoryOf(a.EntityType)
+			}
+			result.IdentifiedPII = append(result.IdentifiedPII, category)
 		}
 	}
+	slices.Sort(result.IdentifiedPII)
+	result.IdentifiedPII = slices.Compact(result.IdentifiedPII)
+	result.AnonymizedPII = slices.Clone(result.IdentifiedPII)
 	result.Duration = time.Since(start).Milliseconds()
 	writeJSON(w, http.StatusOK, rpcResponse{JSONRPC: "2.0", ID: id, Result: result})
 }
 
 // sanitize masks one message the same way POST /v1/scan builds
 // redacted_content.
-func (h *handler) sanitize(ctx context.Context, m sanitizeMessage) (sanitizedMessage, error) {
+func (h *handler) sanitize(ctx context.Context, m sanitizeMessage, entities []string) (sanitizedMessage, error) {
 	out := sanitizedMessage{MsgID: m.MsgID, SanitizedText: *m.Text, AnalyzerResults: []analyzerResult{}}
 	if *m.Text == "" {
 		return out, nil
 	}
-	found, err := h.scanQueued(ctx, *m.Text, "")
+	found, err := h.scanQueued(ctx, *m.Text, "", entities)
 	if err != nil {
 		return sanitizedMessage{}, err
 	}
@@ -216,12 +236,16 @@ func (h *handler) sanitize(ctx context.Context, m sanitizeMessage) (sanitizedMes
 		return runePos
 	}
 	for _, rep := range reps {
+		entity := credentialEntity
+		if rep.pii {
+			entity = rep.rule
+		}
 		out.AnalyzerResults = append(out.AnalyzerResults, analyzerResult{
 			Start:        toRunes(rep.start),
 			End:          toRunes(rep.end),
 			OriginalText: redacted,
 			RedactText:   rep.label,
-			EntityType:   credentialEntity,
+			EntityType:   entity,
 		})
 	}
 	return out, nil
@@ -234,6 +258,11 @@ func (h *handler) scanErrorRPC(reqCtx context.Context, err error) (int, string) 
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return rpcServerBusy, "scan timed out"
+	}
+	if errors.As(err, new(*piiError)) {
+		// Fail closed, like POST /v1/scan; the error is worth retrying.
+		h.logger.Error("PII analysis failed", "error", err)
+		return rpcServerBusy, "PII analysis failed"
 	}
 	// Scanners must not put request content in errors; only the message is
 	// logged.

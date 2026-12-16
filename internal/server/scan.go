@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -34,10 +35,12 @@ type span struct{ start, end int }
 
 func (s span) len() int { return s.end - s.start }
 
-// mask is a part of the content to replace with a rule's placeholder.
+// mask is a part of the content to replace with a placeholder named after
+// rule: a betterleaks rule ID, or an entity type when pii is set.
 type mask struct {
 	span
 	rule string
+	pii  bool
 }
 
 // detection is a finding located in the whole content rather than in the
@@ -60,6 +63,8 @@ type scanResult struct {
 	// secrets maps each secret value of a finding or component to the rule
 	// that found it first.
 	secrets map[string]string
+	// pii is the personal data found, ordered by position.
+	pii []PIIEntity
 }
 
 func (d detection) positioned() bool { return d.match.len() > 0 }
@@ -173,7 +178,7 @@ func scanContent(ctx context.Context, sc Scanner, content, path string) (scanRes
 			pos := position{f.StartLine, f.StartColumn, f.EndLine, f.EndColumn}
 			if local, ok := localSpan(text, starts, pos, f.Match, decoded); ok {
 				d.match = span{w.start + local.start, w.start + local.end}
-				res.masks = append(res.masks, mask{d.match, f.RuleID})
+				res.masks = append(res.masks, mask{span: d.match, rule: f.RuleID})
 				cut = cutShort(local, len(text), i == 0, i == len(wins)-1)
 			}
 			// A match cut short by a window edge is masked but its secret is
@@ -188,7 +193,7 @@ func scanContent(ctx context.Context, sc Scanner, content, path string) (scanRes
 					res.addSecret(c.Secret, c.RuleID)
 					pos := position{c.StartLine, c.StartColumn, c.EndLine, c.EndColumn}
 					if local, ok := localSpan(text, starts, pos, c.Match, decoded); ok {
-						res.masks = append(res.masks, mask{span{w.start + local.start, w.start + local.end}, c.RuleID})
+						res.masks = append(res.masks, mask{span: span{w.start + local.start, w.start + local.end}, rule: c.RuleID})
 					}
 				}
 			}
@@ -320,7 +325,7 @@ func (l *literals) find(text string) []mask {
 	}
 	var out []mask
 	for _, m := range l.matcher.FindAllString(text) {
-		out = append(out, mask{span{m.Index, m.Index + len(m.Word)}, l.rules[string(m.Word)]})
+		out = append(out, mask{span: span{m.Index, m.Index + len(m.Word)}, rule: l.rules[string(m.Word)]})
 	}
 	return out
 }
@@ -332,9 +337,10 @@ func (l *literals) redact(text string) string {
 }
 
 // redactContent returns content with every match replaced by
-// "[REDACTED:<rule id>]". The whole match is replaced, not only the secret in
-// it: a match can span more than one credential (e.g. a connection URI with a
-// password and a token), and an encoded secret does not occur literally.
+// "[REDACTED:<rule id>]" and all personal data by "[REDACTED:<entity type>]".
+// The whole match is replaced, not only the secret in it: a match can span
+// more than one credential (e.g. a connection URI with a password and a
+// token), and an encoded secret does not occur literally.
 // Secrets are also masked wherever else they occur verbatim, because the
 // library reports a secret only where a rule matched its surroundings.
 func redactContent(content string, res scanResult, lit *literals) string {
@@ -345,8 +351,12 @@ func redactContent(content string, res scanResult, lit *literals) string {
 // redactContentSpans is redactContent that also returns what it replaced,
 // ordered by position.
 func redactContentSpans(content string, res scanResult, lit *literals) (string, []replacement) {
-	masks := make([]mask, 0, len(res.masks))
-	for _, m := range res.masks {
+	masks := make([]mask, 0, len(res.masks)+len(res.pii))
+	all := slices.Clip(res.masks)
+	for _, e := range res.pii {
+		all = append(all, mask{span: span{e.Start, e.End}, rule: e.Type, pii: true})
+	}
+	for _, m := range all {
 		// Rules may match a trailing delimiter; keep the surrounding
 		// whitespace out of the placeholder.
 		for m.end > m.start && isSpace(content[m.end-1]) {
@@ -378,15 +388,20 @@ func redactContentSpans(content string, res scanResult, lit *literals) (string, 
 }
 
 // replacement is a range of the original text and the placeholder that took
-// its place.
+// its place. rule and pii are those of the mask the placeholder is named
+// after.
 type replacement struct {
 	span
 	label string
+	rule  string
+	pii   bool
 }
 
 // applyMasks returns text with the masked ranges replaced, and the
 // replacements made in order. Overlapping masks become one replacement, named
-// after the earliest and widest of them.
+// after the earliest and widest of them, or after the first credential among
+// them: personal data overlapping a credential is usually a misreading of it
+// (a token taken for a name).
 func applyMasks(text string, masks []mask, label func(ruleID string) string) (string, []replacement) {
 	if len(masks) == 0 {
 		return text, nil
@@ -406,11 +421,14 @@ func applyMasks(text string, masks []mask, label func(ruleID string) string) (st
 		m := masks[i]
 		for i++; i < len(masks) && masks[i].start < m.end; i++ {
 			m.end = max(m.end, masks[i].end)
+			if m.pii && !masks[i].pii {
+				m.rule, m.pii = masks[i].rule, false
+			}
 		}
 		l := label(m.rule)
 		b.WriteString(text[pos:m.start])
 		b.WriteString(l)
-		reps = append(reps, replacement{m.span, l})
+		reps = append(reps, replacement{span: m.span, label: l, rule: m.rule, pii: m.pii})
 		pos = m.end
 	}
 	b.WriteString(text[pos:])

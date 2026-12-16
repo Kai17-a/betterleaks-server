@@ -1,6 +1,6 @@
 # betterleaks-server API 仕様
 
-テキストに含まれるシークレット（API トークン、秘密鍵、パスワード入りの接続 URI など）を検出し、マスクした本文を返す HTTP API。LLM など外部にテキストを渡す前の前段フィルターとして使う。
+テキストに含まれるシークレット（API トークン、秘密鍵、パスワード入りの接続 URI など）を検出し、マスクした本文を返す HTTP API。LLM など外部にテキストを渡す前の前段フィルターとして使う。サーバーを PII 検出付きで起動している場合は、氏名や電話番号などの個人情報もマスクする（[個人情報（PII 検出）](#個人情報pii-検出)）。
 
 この文書だけで API を呼び出せるよう、仕様をすべて記載している。
 
@@ -74,6 +74,7 @@ curl -s -X POST http://127.0.0.1:8080/v1/scan \
 | `content` | string | 必須 | — | スキャン対象のテキスト。空文字は不可 |
 | `redact` | boolean | 任意 | `true` | `findings` 内の `secret` と `match` をマスクするか。`redacted_content` には影響しない |
 | `path` | string | 任意 | `""` | 仮想ファイル名。指定しないことを推奨（下記参照） |
+| `pii_categories` | array of string | 任意 | 下記参照 | マスクする個人情報のカテゴリ。[PII 検出](#個人情報pii-検出)が有効なときだけ指定できる（無効なら 400） |
 
 制約:
 
@@ -87,10 +88,12 @@ curl -s -X POST http://127.0.0.1:8080/v1/scan \
 
 | フィールド | 型 | 説明 |
 | --- | --- | --- |
-| `detected` | boolean | シークレットが 1 件以上見つかったか。`count > 0` と同じ |
+| `detected` | boolean | シークレットか個人情報が 1 件以上見つかったか。`count > 0 \|\| pii_count > 0` と同じ |
 | `redacted_content` | string | 検出箇所を置き換えた本文。検出がなければ `content` と同一 |
-| `findings` | array | 検出の一覧。位置の昇順。検出がなければ `[]` |
+| `findings` | array | シークレットの検出の一覧。位置の昇順。検出がなければ `[]` |
 | `count` | integer | `findings` の件数 |
+| `pii_findings` | array | 個人情報の検出の一覧。位置の昇順。検出がない、または PII 検出が無効なら `[]` |
+| `pii_count` | integer | `pii_findings` の件数 |
 
 `findings` の各要素:
 
@@ -110,6 +113,14 @@ curl -s -X POST http://127.0.0.1:8080/v1/scan \
 | `tags` | array of string | 補足情報。エンコードされた値から検出した場合は `"decoded:base64"`、`"decode-depth:1"` などが入る。なければ `[]` |
 | `fingerprint` | string | `<path>:<rule_id>:<start_line>` 形式の識別子 |
 
+`pii_findings` の各要素（値そのものは含まない）:
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `entity_type` | string | 種別（例: `PERSON`、`PHONE_NUMBER`）。[PII 検出](#個人情報pii-検出)の表を参照 |
+| `score` | number | 確からしさ（0〜1） |
+| `start_line`、`end_line`、`start_column`、`end_column` | integer | `findings` と同じ形式の位置（行は 1 始まり、列は 1 始まりのバイト位置で終端を含む） |
+
 位置についての注意:
 
 - 行・列は `content` 全体に対する位置。
@@ -123,9 +134,10 @@ curl -s -X POST http://127.0.0.1:8080/v1/scan \
 `redact` の値に関係なく、常にマスクされる。
 
 - 置き換え後の文字列は `[REDACTED:<rule_id>]`（例: `[REDACTED:github-pat]`）。シークレットがルール ID の一部と偶然一致する場合のみ `[REDACTED]` になる。
+- 個人情報は `[REDACTED:<entity_type>]`（例: `[REDACTED:PERSON]`）に置き換える。
 - ルールが**マッチした範囲全体**を 1 つの目印に置き換える。パスワード入りの接続 URI は、ホスト名なども含めて URI ごと置き換わる。
 - マッチの前後にある空白や改行は残す。
-- 重なり合う検出は 1 つの目印にまとめ、最も手前で最も広い検出のルール ID を使う。
+- 重なり合う検出は 1 つの目印にまとめ、最も手前で最も広い検出のルール ID を使う。個人情報とシークレットが重なった場合は、シークレットのルール ID を使う。
 - base64、16 進、パーセントエンコード、Unicode エスケープで包まれたシークレットは、エンコード済みの部分を置き換える。
 - 複数の部品で成立するルール（API キーとアプリケーション ID の組など）は、部品もそれぞれ置き換える。
 - 検出したシークレットと同じ文字列（8 バイト以上）が本文の別の場所にあれば、そこも置き換える。
@@ -156,8 +168,36 @@ curl -s -X POST http://127.0.0.1:8080/v1/scan \
 ### 検出がない場合
 
 ```json
-{"detected":false,"redacted_content":"普通の文章です。","findings":[],"count":0}
+{"detected":false,"redacted_content":"普通の文章です。","findings":[],"count":0,"pii_findings":[],"pii_count":0}
 ```
+
+## 個人情報（PII 検出）
+
+サーバーを PII 検出サービス付きで起動している場合（`-pii-url`）、シークレットに加えて個人情報もマスクする。日本語の文章を前提にしている。
+
+| カテゴリ | `entity_type` | 内容 |
+| --- | --- | --- |
+| `general` | `PERSON`、`LOCATION`、`ORGANIZATION`、`POSTAL_CODE` | 氏名、地名・住所、組織名、郵便番号（`〒` 付き、または「郵便番号」などの語の近く） |
+| `phone` | `PHONE_NUMBER` | 電話番号（日本・米国・英国） |
+| `email` | `EMAIL_ADDRESS` | メールアドレス |
+| `creditcard` | `CREDIT_CARD` | クレジットカード番号（チェックサムが正しいもの） |
+| `crypto` | `CRYPTO` | ビットコインアドレス |
+| `ip` | `IP_ADDRESS` | IP アドレス |
+| `bank` | `IBAN_CODE`、`JP_BANK_ACCOUNT` | IBAN、銀行口座番号（「口座」「普通」「当座」などの語の後）、ゆうちょ銀行の記号・番号 |
+| `nationalid` | `JP_MY_NUMBER`、`JP_PENSION_NUMBER`、`JP_RESIDENCE_CARD`、`JP_RESIDENT_CODE`、`JP_EMPLOYMENT_INSURANCE` | マイナンバー（チェックデジットが正しく、「マイナンバー」「個人番号」などの語の近くにあるもの）、基礎年金番号、在留カード番号、住民票コード、雇用保険被保険者番号（在留カード番号以外は、番号の種類を示す語の後にあるもの） |
+| `driverlicense` | `JP_DRIVER_LICENSE` | 運転免許証番号（「免許」の語の後） |
+| `passport` | `JP_PASSPORT` | 旅券番号（「旅券」「パスポート」の語の後） |
+| `medical` | `JP_HEALTH_INSURANCE` | 健康保険証の保険者番号、記号・番号（「保険者番号」「保険証」の語の後） |
+| `date` | `DATE_TIME` | 日付・時刻 |
+| `nrp` | `NRP` | 国籍・宗教・政治的な立場 |
+| `url`、`domain` | `URL` | URL・ドメイン名 |
+| `all` | 上のすべて | |
+
+- `POST /v1/scan` で `pii_categories` を省略すると、`date`、`nrp`、`url`（`domain`）以外のカテゴリをマスクする。`[]` を指定すると個人情報は対象にせず、PII サービスも呼ばない。未知のカテゴリ名は 400。
+- サーバーを `-pii-categories`（環境変数 `BETTERLEAKS_SERVER_PII_CATEGORIES`）付きで起動した場合、そのカテゴリが両方のエンドポイントの既定と上限になる。`pii_categories` で範囲外のカテゴリを指定すると 400、`["all"]` は範囲内のすべてを意味する。JSON-RPC の `anonymize` は、範囲外のカテゴリを無視する。
+- PII 検出が無効なサーバーでは、`pii_findings` は常に `[]` になる。
+- PII サービスが使えない場合は 503（`PII analysis failed`）を返し、マスクしていない本文は返さない。
+- 個人情報の検出は確率的な判定のため、見逃しも誤検出もある。英語の文章での精度は確かめていない。入力と出力の例は [EXAMPLES.md](EXAMPLES.md) にある。
 
 ## `POST /`（Kong ai-sanitizer 用 JSON-RPC）
 
@@ -212,7 +252,8 @@ plugins:
 | `params.text` | array | 必須 | メッセージの一覧。空配列は可 |
 | `params.text[].msg_id` | any | 必須 | 応答にそのまま返す。`null` は不可 |
 | `params.text[].text` | string | 必須 | スキャン対象の本文。空文字は可（スキャンせずそのまま返す） |
-| `params.anonymize`、`custom_patterns`、`options` | — | 任意 | 無視する。検出は常に betterleaks のルールで行う |
+| `params.anonymize` | array of string | 任意 | PII 検出が有効なとき、マスクする個人情報のカテゴリ（[個人情報（PII 検出）](#個人情報pii-検出)）。`all` / `all_and_credentials` で全部、省略で全部。`credentials` やこのサーバーが対応していないカテゴリ（`ssn` など）は無視する。シークレットは指定にかかわらず常にマスクする。配列でなければ -32602 |
+| `custom_patterns`、`options` | — | 任意 | 無視する |
 
 未知のフィールドは無視する。
 
@@ -254,14 +295,14 @@ HTTP ステータスは常に 200（`Host` / `Origin` の検証による 403 を
 | フィールド | 型 | 説明 |
 | --- | --- | --- |
 | `result.text[].msg_id` | any | リクエストの `msg_id` |
-| `result.text[].sanitized_text` | string | マスク済みの本文。同じ本文を `POST /v1/scan` に送ったときの `redacted_content` と同一（[`redacted_content` の仕様](#redacted_content-の仕様)を参照） |
+| `result.text[].sanitized_text` | string | マスク済みの本文。同じ本文を同じカテゴリで `POST /v1/scan` に送ったときの `redacted_content` と同一（[`redacted_content` の仕様](#redacted_content-の仕様)を参照） |
 | `result.text[].analyzer_results` | array | 置き換えた箇所の一覧。位置の昇順。なければ `[]` |
 | `analyzer_results[].start`、`end` | integer | 元の本文で置き換えた範囲。0 始まりの**コードポイント**位置で、`end` は含まない |
-| `analyzer_results[].original_text` | string | 常に `"REDACTED"`。生のシークレットは返さない |
-| `analyzer_results[].redact_text` | string | 置き換え後の目印（`[REDACTED:<rule_id>]`） |
-| `analyzer_results[].entity_type` | string | 常に `"PASSWORD"`（ai-pii-service が `credentials` に使う値） |
+| `analyzer_results[].original_text` | string | 常に `"REDACTED"`。生のシークレットや個人情報は返さない |
+| `analyzer_results[].redact_text` | string | 置き換え後の目印（`[REDACTED:<rule_id>]` または `[REDACTED:<entity_type>]`） |
+| `analyzer_results[].entity_type` | string | シークレットは `"PASSWORD"`（ai-pii-service が `credentials` に使う値）、個人情報はその種別（`PERSON` など） |
 | `detected_language`、`detected_languages` | string、array | 言語判定はしないため、常に `""` と `[]` |
-| `result.identified_pii`、`anonymized_pii` | array of string | どれかのメッセージで検出があれば `["credentials"]`、なければ `[]` |
+| `result.identified_pii`、`anonymized_pii` | array of string | マスクしたもののカテゴリ（シークレットは `credentials`、個人情報は `phone` など）。昇順で重複なし。なければ `[]` |
 | `result.duration` | integer | 処理時間（ミリ秒） |
 
 ### エラー
@@ -288,6 +329,7 @@ HTTP ステータスは常に 200（`Host` / `Origin` の検証による 403 を
 | -32000 | `too many concurrent scans` | 待機中のリクエストが上限に達した | 可 |
 | -32000 | `scan timed out` | 待機とスキャンの合計が制限時間を超えた | 可 |
 | -32000 | `scan canceled` | クライアントが接続を切った | 可 |
+| -32000 | `PII analysis failed` | PII サービスに接続できない、またはエラーを返した | 可 |
 
 ### 注意点
 
@@ -340,6 +382,9 @@ HTTP ステータスは常に 200（`Host` / `Origin` の検証による 403 を
 | 400 | `request body must contain a single JSON object` | JSON オブジェクトの後ろに余分なデータがある | 不可 |
 | 400 | `content is required` | `content` がない、または空文字 | 不可 |
 | 400 | `path must name a file` | `path` が `.` に正規化される | 不可 |
+| 400 | `unknown PII category "<名前>"` | `pii_categories` に未知のカテゴリがある | 不可 |
+| 400 | `PII category "<名前>" is not enabled on this server` | `pii_categories` に、サーバーの `-pii-categories` の範囲外のカテゴリがある | 不可 |
+| 400 | `pii_categories requires PII detection, which is not enabled` | PII 検出が無効なサーバーに `pii_categories` を指定した | 不可 |
 | 403 | `host not allowed` | `Host` が許可されていない | 不可 |
 | 403 | `origin not allowed` | `Origin` が許可されていない | 不可 |
 | 413 | `request body too large` | ボディが上限を超えた | 不可（分割して送る） |
@@ -348,6 +393,7 @@ HTTP ステータスは常に 200（`Host` / `Origin` の検証による 403 を
 | 503 | `too many concurrent scans` | 待機中のリクエストが上限に達した。`Retry-After: 1` ヘッダー付き | 可 |
 | 503 | `scan timed out` | 待機とスキャンの合計が制限時間（既定 30 秒）を超えた | 可 |
 | 503 | `scan canceled` | クライアントが接続を切った | 可 |
+| 503 | `PII analysis failed` | PII サービスに接続できない、またはエラーを返した | 可 |
 
 次の 2 つは JSON ではなくプレーンテキストで返る。
 
@@ -366,6 +412,7 @@ HTTP ステータスは常に 200（`Host` / `Origin` の検証による 403 を
 - 検出件数が極端に多い入力（1 MB 全体がトークンで埋まっているなど）は、1 件で 5 秒程度かかることがある。
 - 同時に実行するスキャンは既定で 2 件。それを超えたリクエストは待機し（既定で 32 件まで）、待機枠も埋まると 503 を返す。
 - クライアント側のタイムアウトは、サーバーの制限時間（既定 30 秒）より少し長くする。
+- PII 検出が有効な場合は、個人情報の検出に時間がかかる（目安: 4 KB で約 0.1 秒、100 KB で約 2 秒、1 MB で約 14 秒）。PII サービスはリクエストを 1 件ずつ処理するため、大きな本文が重なると制限時間を超えて 503 になることがある。
 
 ## 検出できるもの・できないもの
 
@@ -379,7 +426,7 @@ HTTP ステータスは常に 200（`Host` / `Origin` の検証による 403 を
 検出できないもの:
 
 - 文章で書かれたパスワード（「パスワードは ... です」「password is ...」）
-- 氏名、メールアドレス、電話番号、住所、クレジットカード番号などの個人情報
+- 氏名、メールアドレス、電話番号、住所、クレジットカード番号などの個人情報（PII 検出を有効にした場合は、[個人情報（PII 検出）](#個人情報pii-検出)の範囲で検出する）
 - 形式に特徴のない社内の機密情報
 
 `detected` が `false` でも、テキストに機密情報が含まれていないことの保証にはならない。

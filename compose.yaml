@@ -1,0 +1,59 @@
+# betterleaks-server with PII detection: secrets by betterleaks, personal data
+# by the Presidio service in ./presidio.
+#
+#   docker compose up --build
+#   curl -s -X POST http://127.0.0.1:8080/v1/scan \
+#     -H 'Content-Type: application/json' -d '{"content":"山田太郎です"}'
+services:
+  betterleaks-server:
+    build: .
+    image: betterleaks-server:local
+    command:
+      - -allowed-hosts=betterleaks-server
+      - -pii-url=http://pii:3000
+      # PII categories to mask. Requests can select only these, and get these
+      # when they name none. To narrow them, comment out "all" and uncomment
+      # the categories to mask; while "all" is on, the other lines have no
+      # effect. Comment out every line for the built-in defaults (POST
+      # /v1/scan: all but date, nrp, url and domain; JSON-RPC: all).
+      # Credentials are always masked. The same list can be given as one
+      # comma-separated value in BETTERLEAKS_SERVER_PII_CATEGORIES.
+      - -pii-categories=all         # すべて
+      # - -pii-categories=general   # 氏名、地名・住所、組織名、郵便番号
+      # - -pii-categories=phone     # 電話番号
+      # - -pii-categories=email     # メールアドレス
+      # - -pii-categories=creditcard  # クレジットカード番号
+      # - -pii-categories=crypto    # 暗号資産のアドレス
+      # - -pii-categories=ip        # IP アドレス
+      # - -pii-categories=bank      # 銀行口座番号、IBAN
+      # - -pii-categories=nationalid  # マイナンバー、基礎年金番号、在留カード番号、住民票コード、雇用保険被保険者番号
+      # - -pii-categories=driverlicense  # 運転免許証番号
+      # - -pii-categories=passport  # 旅券番号
+      # - -pii-categories=medical   # 健康保険証の番号
+      # - -pii-categories=date      # 日付・時刻
+      # - -pii-categories=nrp       # 国籍・宗教・政治的な立場
+      # - -pii-categories=url       # URL（domain と同じ）
+      # - -pii-categories=domain    # ドメイン（url と同じ）
+    ports:
+      - "127.0.0.1:8080:8080"
+    networks: [default, pii]
+    depends_on:
+      pii:
+        condition: service_healthy
+
+  pii:
+    build: ./presidio
+    image: betterleaks-pii:local
+    # Only betterleaks-server reaches it, and it reaches nothing: the network
+    # is internal and the port is not published.
+    networks: [pii]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3000/health')"]
+      interval: 10s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+
+networks:
+  pii:
+    internal: true

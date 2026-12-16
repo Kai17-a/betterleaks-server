@@ -1,0 +1,52 @@
+# Servers for the request tests in this directory (go test -tags e2e). Each
+# runs with different settings, so the tests do not depend on the root
+# compose.yaml. Run ./e2e/run.sh, or see README.md.
+name: betterleaks-e2e
+
+x-server: &server
+  image: betterleaks-server:local
+  depends_on:
+    pii:
+      condition: service_healthy
+
+services:
+  # Built-in PII defaults.
+  server:
+    <<: *server
+    command: ["-pii-url=http://pii:3000"]
+    ports: ["127.0.0.1:18080:8080"]
+    networks: [default, pii]
+
+  # PII categories limited by the environment variable.
+  server-limited:
+    <<: *server
+    command: ["-pii-url=http://pii:3000"]
+    environment:
+      BETTERLEAKS_SERVER_PII_CATEGORIES: "email,phone"
+    ports: ["127.0.0.1:18081:8080"]
+    networks: [default, pii]
+
+  # A PII service that cannot be reached: scans must fail closed.
+  server-pii-down:
+    <<: *server
+    command: ["-pii-url=http://127.0.0.1:9"]
+    ports: ["127.0.0.1:18082:8080"]
+
+  # PII detection off.
+  server-no-pii:
+    image: betterleaks-server:local
+    ports: ["127.0.0.1:18083:8080"]
+
+  pii:
+    image: betterleaks-pii:local
+    networks: [pii]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3000/health')"]
+      interval: 5s
+      timeout: 5s
+      start_period: 60s
+      retries: 12
+
+networks:
+  pii:
+    internal: true

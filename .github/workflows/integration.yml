@@ -1,0 +1,75 @@
+name: integration
+
+# Runs the PII service's Python tests, and starts betterleaks-server and the
+# PII service in containers to send them HTTP requests (e2e/). Runs on pull
+# requests and when started by hand.
+on:
+  pull_request:
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: integration-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pii:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # The test stage shares its base layers with the image the e2e job builds.
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: presidio
+          target: test
+          load: true
+          tags: betterleaks-pii-test
+          cache-from: |
+            type=gha,scope=pii-test
+            type=gha,scope=e2e-pii
+          cache-to: type=gha,scope=pii-test,mode=max
+      - run: docker run --rm betterleaks-pii-test
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # The images e2e/compose.yaml uses, cached between runs.
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: betterleaks-server:local
+          cache-from: type=gha,scope=e2e-server
+          cache-to: type=gha,scope=e2e-server,mode=max
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: presidio
+          load: true
+          tags: betterleaks-pii:local
+          cache-from: type=gha,scope=e2e-pii
+          cache-to: type=gha,scope=e2e-pii,mode=max
+
+      - run: docker compose -f e2e/compose.yaml up -d --wait --no-build
+      - run: go test -tags e2e -count=1 -v ./e2e/
+      - if: failure()
+        run: docker compose -f e2e/compose.yaml logs --no-color
+      - if: always()
+        run: docker compose -f e2e/compose.yaml down
