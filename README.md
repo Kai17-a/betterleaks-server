@@ -2,6 +2,8 @@
 
 [betterleaks](https://github.com/betterleaks/betterleaks) v1.9.0 を Go パッケージとして組み込んだ、ローカル用のシークレット検出 API サーバー。LLM に送る前のテキストからシークレットを取り除く前段フィルターとして使える。
 
+[Presidio](https://github.com/microsoft/presidio) を使った PII 検出サービス（`presidio/`）を組み合わせると、氏名や電話番号などの個人情報も同時にマスクできる（[個人情報（PII）の検出](#個人情報piiの検出)）。
+
 ## 起動
 
 ```sh
@@ -17,6 +19,7 @@ go run . -addr 127.0.0.1:9000  # アドレス変更
 | `-max-queued-scans` | `32` | 待機できるリクエスト数。超過分は 503（負の値で待機なし） |
 | `-scan-timeout` | `30s` | 1 回のスキャンの制限時間（待機時間を含む） |
 | `-allowed-hosts` | なし | `Host` / `Origin` で追加で受け付けるホスト名や IP（カンマ区切り） |
+| `-pii-url` / `BETTERLEAKS_SERVER_PII_URL` | なし | PII 検出サービスのベース URL（例: `http://pii:3000`）。指定すると個人情報もマスクする（フラグが優先） |
 
 認証はないため、ループバック以外にバインドすると警告ログを出す。
 
@@ -57,6 +60,54 @@ docker run --rm -p 127.0.0.1:8080:8080 ghcr.io/kai17-a/betterleaks-server:main
 - 本文全体を 1 回でスキャンした場合と結果が完全に一致する保証はない。32 KiB を超える単一のシークレット（巨大な鍵ブロックなど）や、離れた場所の部品を組み合わせるルールは、境界で分断されると検出できないことがある。
 - 既定値での実測: 4 KB のプロンプトで約 1 ミリ秒、通常の文章やコード 1 MB で数十ミリ秒。上限いっぱいの悪意ある入力（1 MB 全体がトークン）は 1 件で約 5 秒、最大メモリ約 300 MB。同じ入力を 4 件同時に送ると、2 件ずつ処理して全体で約 11 秒、最大メモリ約 830 MB。
 
+## 個人情報（PII）の検出
+
+`presidio/` に、Presidio と spaCy の日本語モデル（`ja_core_news_lg`）を使った PII 検出サービスがある。`-pii-url` でこのサービスを指定すると、シークレットは betterleaks、個人情報は Presidio で検出し、両方をマスクした本文を返す。
+
+```sh
+docker compose up --build
+curl -s -X POST http://127.0.0.1:8080/v1/scan \
+  -H 'Content-Type: application/json' \
+  -d '{"content":"山田太郎です。電話は090-1234-5678"}'
+# => "redacted_content":"[REDACTED:PERSON]です。電話は[REDACTED:PHONE_NUMBER]"
+```
+
+`compose.yaml` は PII サービスを外部に出られない内部ネットワークに置き、ポートも公開しない。PII サービスにはアクセス制限がないため、単独で動かす場合も betterleaks-server からしか届かない場所に置く。
+
+検出する個人情報と、カテゴリ名（Kong ai-sanitizer の `anonymize` と同じ名前）:
+
+| カテゴリ | 種別（`entity_type`） | 検出方法 |
+| --- | --- | --- |
+| `general` | `PERSON`、`LOCATION`、`ORGANIZATION`、`POSTAL_CODE` | 日本語 NER（固有表現抽出）。住所は、都道府県から番地までそろったものをパターンでも検出する。郵便番号は `〒` 付き、または「郵便番号」などの語の近くにあるもの |
+| `phone` | `PHONE_NUMBER` | 日本・米国・英国の電話番号 |
+| `email` | `EMAIL_ADDRESS` | パターン |
+| `creditcard` | `CREDIT_CARD` | パターンとチェックサム |
+| `crypto` | `CRYPTO` | ビットコインアドレス |
+| `ip` | `IP_ADDRESS` | IPv4 / IPv6 |
+| `bank` | `IBAN_CODE` | IBAN |
+| `nationalid` | `JP_MY_NUMBER` | 12 桁とチェックデジット。「マイナンバー」「個人番号」などの語の近くにあるものだけ |
+| `date` | `DATE_TIME` | 日本語 NER |
+| `nrp` | `NRP` | 日本語 NER（国籍・宗教・政治的な立場） |
+| `url`、`domain` | `URL` | パターン |
+
+- `POST /v1/scan` は既定で `date`、`nrp`、`url` 以外をマスクする。リクエストの `pii_categories` で変えられる。
+- JSON-RPC（Kong ai-sanitizer）は `params.anonymize` に従う。`credentials` を指定したかどうかにかかわらず、シークレットは常にマスクする。
+- PII サービスに接続できない、エラーを返す、制限時間を超えた場合は、本文を返さずにエラーにする（`/v1/scan` は 503、JSON-RPC は `-32000`）。個人情報を対象にしないリクエスト（`pii_categories: []` や `anonymize: ["credentials"]`）は PII サービスを呼ばない。
+- 個人情報とシークレットの範囲が重なった場合は 1 つの目印にまとめ、シークレットのルール ID を名前に使う。NER がトークンを人名と誤認することがあるため。
+- 日本語の文章を前提にしている。英語の文章での精度は確かめていない。NER は確率的に判定するため、見逃しも誤検出もある。入力と出力の例は [docs/EXAMPLES.md](docs/EXAMPLES.md) にある。
+
+PII サービスの実測（手元の環境）: 4 KB で約 0.1 秒、100 KB で約 2 秒、1 MB で約 14 秒。メモリは約 850 MB。リクエストを 1 件ずつ処理するため、大きな本文が重なると後のリクエストは待たされる。`-scan-timeout`（既定 30 秒）にはこの待ち時間も含まれる。
+
+PII サービスの設定（環境変数）:
+
+| 環境変数 | 既定値 | 説明 |
+| --- | --- | --- |
+| `PII_SERVICE_ADDR` / `PII_SERVICE_PORT` | `0.0.0.0` / `3000` | 待ち受けアドレス |
+| `PII_SCORE_THRESHOLD` | `0.4` | スコアがこの値未満の検出を捨てる |
+| `PII_SERVICE_MAX_BODY_BYTES` | `16777216` | リクエストボディの上限 |
+
+PII サービスは外部と通信しない。Presidio がメールアドレスや URL の判定に使う公開サフィックスリストは、イメージのビルド時に取得して同梱する。
+
 ### Host / Origin の検証
 
 DNS リバインディングなどブラウザ経由のアクセスを防ぐため、`Host` と `Origin`（付いている場合）が `localhost`、ループバック IP、`-allowed-hosts` のいずれでもないリクエストは 403 で拒否する。`-addr` に特定のホストを指定した場合はそのホストも許可される。`0.0.0.0` のようなワイルドカードにバインドする場合は `-allowed-hosts` の指定が必要。
@@ -88,6 +139,7 @@ DNS リバインディングなどブラウザ経由のアクセスを防ぐた�
 | `content` | string | 必須。スキャン対象の文字列 |
 | `path` | string | 任意。パス依存のルール・許可リストに使う仮想ファイル名。`.` に正規化される値（`.`、`a/..` など）は不可 |
 | `redact` | bool | 任意。既定は `true` で、`findings` の `secret` と `match` を `REDACTED` に置換する。`false` で生の値を返す |
+| `pii_categories` | string[] | 任意。マスクする個人情報のカテゴリ。`["all"]` で全部、`[]` で個人情報を対象にしない。PII 検出が有効なときだけ指定できる |
 
 ```sh
 curl -s -X POST http://127.0.0.1:8080/v1/scan \
@@ -122,10 +174,12 @@ curl -s -X POST http://127.0.0.1:8080/v1/scan \
 
 | フィールド | 説明 |
 | --- | --- |
-| `detected` | シークレットが 1 件以上見つかったか |
-| `redacted_content` | 検出箇所を `[REDACTED:<ルールID>]` に置き換えた本文。`redact` の値に関係なく常にマスクされる |
+| `detected` | シークレットか個人情報が 1 件以上見つかったか |
+| `redacted_content` | シークレットを `[REDACTED:<ルールID>]`、個人情報を `[REDACTED:<種別>]` に置き換えた本文。`redact` の値に関係なく常にマスクされる |
 | `findings` | 検出の一覧。行は 1 始まり、列は 1 始まりの**バイト**位置（終端を含む）で、本文全体に対する位置 |
 | `confidence` | ルールの確度（`high` / `medium` / `low`。未設定のルールは空文字） |
+| `pii_findings` | 個人情報の検出の一覧（`entity_type`、`score`、`findings` と同じ形式の行・列）。値そのものは返さない。PII 検出が無効なら `[]` |
+| `pii_count` | `pii_findings` の件数 |
 
 `redacted_content` のマスクは次のルールで行う。
 
@@ -140,11 +194,11 @@ curl -s -X POST http://127.0.0.1:8080/v1/scan \
 
 | ステータス | 条件 |
 | --- | --- |
-| 400 | 不正な JSON、未知のフィールド、`content` が空、`path` が不正 |
+| 400 | 不正な JSON、未知のフィールド、`content` が空、`path` が不正、`pii_categories` が不正、PII 検出が無効なのに `pii_categories` を指定 |
 | 403 | `Host` または `Origin` が許可されていない |
 | 413 | ボディが上限超過 |
 | 415 | `Content-Type` が `application/json` でない |
-| 503 | 待機数の上限超過（`Retry-After` 付き）、スキャンのタイムアウト、リクエストのキャンセル |
+| 503 | 待機数の上限超過（`Retry-After` 付き）、スキャンのタイムアウト、リクエストのキャンセル、PII サービスのエラー |
 
 未定義のパス（404）と不正なメソッド（405）は `net/http` 標準のプレーンテキスト応答になる。
 
@@ -164,9 +218,9 @@ plugins:
       skip_logging_sanitized_items: true
 ```
 
-- 各メッセージの `sanitized_text` は、同じ本文を `POST /v1/scan` に送ったときの `redacted_content` と同一。
-- `params.anonymize`、`custom_patterns`、`options` は無視する。検出は常に betterleaks のルールで行う。
-- 応答に生のシークレットは含まない。`analyzer_results[].original_text` は常に `"REDACTED"` のため、Kong の `recover_redacted` は使えない（`false` にする）。
+- 各メッセージの `sanitized_text` は、同じ本文を同じカテゴリで `POST /v1/scan` に送ったときの `redacted_content` と同一。
+- シークレットは常に betterleaks のルールでマスクする。PII 検出が有効なら、`params.anonymize` で指定したカテゴリの個人情報もマスクする（`all` / `all_and_credentials` で全部。`anonymize` がなければ全部。対応していないカテゴリは無視する）。`custom_patterns` と `options` は無視する。
+- 応答に生のシークレットや個人情報は含まない。`analyzer_results[].original_text` は常に `"REDACTED"` のため、Kong の `recover_redacted` は使えない（`false` にする）。
 - エラーも HTTP 200 で返し、JSON-RPC の `error` に入れる。`id` はリクエストの値をそのまま返す。
 - `Content-Type: application/json` が必須。`Host` / `Origin` の検証もほかのエンドポイントと同じく適用される。
 
@@ -177,7 +231,7 @@ plugins:
 - betterleaks のデフォルト設定（組み込みルール）を使用。シークレットの有効性検証（外部への HTTP 通信）は行わない。
 - リクエスト本文やシークレットはログに出力しない。アクセスログはメソッド、パス、ステータス、所要時間のみ。
 - 本文は信頼できない入力として扱うため、`betterleaks:allow` / `gitleaks:allow` コメントによる検出の抑制は無効にしている。
-- 検出対象はトークンや鍵など機械的な形を持つシークレット。文章で書かれたパスワード（「パスワードは ... です」）や個人情報は検出しない。
+- betterleaks の検出対象は、トークンや鍵など機械的な形を持つシークレット。文章で書かれたパスワード（「パスワードは ... です」）は検出しない。個人情報は、PII 検出を有効にした場合だけ対象になる。
 - `"redact": false` を指定すると、レスポンスの `findings` に検出したシークレットがそのまま含まれる。
 - `path` はパス依存のルールや許可リストの判定に使われるため、検出結果に影響する。信頼できない送信者が指定した `path` をそのまま渡さない。
 
@@ -185,4 +239,8 @@ plugins:
 
 ```sh
 go test -race ./...
+
+# PII サービス（初回は日本語モデルのダウンロードに時間がかかる）
+docker build --target test -t betterleaks-pii-test presidio
+docker run --rm betterleaks-pii-test
 ```
