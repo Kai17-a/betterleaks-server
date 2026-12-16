@@ -30,7 +30,7 @@ var (
 func newRealHandler(t *testing.T, opts Options) http.Handler {
 	t.Helper()
 	realScannerOnce.Do(func() {
-		realScanner, realScannerErr = scan.NewBetterleaksScanner(context.Background())
+		realScanner, realScannerErr = scan.NewBetterleaksScanner(context.Background(), "")
 	})
 	if realScannerErr != nil {
 		t.Fatalf("NewBetterleaksScanner: %v", realScannerErr)
@@ -136,7 +136,7 @@ func (f *fakePII) lastCall(t *testing.T) []string {
 func newPIIHandler(t *testing.T, analyzer pii.Analyzer) http.Handler {
 	t.Helper()
 	realScannerOnce.Do(func() {
-		realScanner, realScannerErr = scan.NewBetterleaksScanner(context.Background())
+		realScanner, realScannerErr = scan.NewBetterleaksScanner(context.Background(), "")
 	})
 	if realScannerErr != nil {
 		t.Fatal(realScannerErr)
