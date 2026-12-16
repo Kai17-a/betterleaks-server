@@ -1,4 +1,5 @@
-package server
+// Package scan finds secrets in a content with betterleaks and masks them.
+package scan
 
 import (
 	"context"
@@ -13,6 +14,13 @@ import (
 
 // defaultMaxDecodeDepth mirrors the betterleaks CLI default for --max-decode-depth.
 const defaultMaxDecodeDepth = 5
+
+// Rule is the public view of a detection rule.
+type Rule struct {
+	ID          string   `json:"id"`
+	Description string   `json:"description"`
+	Tags        []string `json:"tags"`
+}
 
 // Scanner scans text for secrets and exposes the loaded rules.
 type Scanner interface {

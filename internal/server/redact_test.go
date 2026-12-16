@@ -6,68 +6,9 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"unicode/utf8"
+
+	"betterleaks-server/internal/scan"
 )
-
-func TestWindows(t *testing.T) {
-	tests := []struct {
-		name          string
-		content       string
-		size, overlap int
-		wantCount     int
-	}{
-		{"empty", "", 8, 2, 1},
-		{"fits", "abcdefgh", 8, 2, 1},
-		{"ascii", strings.Repeat("a", 20), 8, 2, 3},
-		{"multibyte", strings.Repeat("あ", 20), 8, 2, 0},
-		{"mixed", strings.Repeat("aあ🙂\n", 15), 9, 4, 0},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			wins := windows(tt.content, tt.size, tt.overlap)
-			if tt.wantCount > 0 && len(wins) != tt.wantCount {
-				t.Fatalf("got %d windows, want %d: %v", len(wins), tt.wantCount, wins)
-			}
-			if wins[0].start != 0 || wins[len(wins)-1].end != len(tt.content) {
-				t.Fatalf("windows do not cover the content: %v", wins)
-			}
-			for i, w := range wins {
-				if w.len() > tt.size {
-					t.Errorf("window %d is %d bytes, limit %d", i, w.len(), tt.size)
-				}
-				if !utf8.ValidString(tt.content[w.start:w.end]) {
-					t.Errorf("window %d splits a rune: %v", i, w)
-				}
-				if i == 0 {
-					continue
-				}
-				prev := wins[i-1]
-				if w.start <= prev.start || w.end <= prev.end {
-					t.Errorf("window %d does not advance: %v after %v", i, w, prev)
-				}
-				if w.start > prev.end {
-					t.Errorf("gap between window %d and %d: %v, %v", i-1, i, prev, w)
-				}
-			}
-		})
-	}
-}
-
-// scan posts content to a real handler and returns the decoded response.
-func scan(t *testing.T, req scanRequest) scanResponse {
-	t.Helper()
-	rec := do(newRealHandler(t, Options{MaxBodyBytes: 8 << 20}), http.MethodPost, "/v1/scan", "application/json", scanBody(t, req))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %.200s", rec.Code, rec.Body.String())
-	}
-	return decode[scanResponse](t, rec)
-}
-
-// at returns the text a finding's position points at.
-func at(content string, f Finding) string {
-	starts := lineStarts(content)
-	return content[starts[f.StartLine-1]+f.StartColumn-1 : starts[f.EndLine-1]+f.EndColumn]
-}
 
 func TestRedactedContent(t *testing.T) {
 	password := "Xk9vQ2mLp7" + "Rt4Zs8"
@@ -129,7 +70,7 @@ func TestRedactedContent(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			resp := scan(t, scanRequest{Content: tt.content})
+			resp := postScan(t, scanRequest{Content: tt.content})
 			if resp.RedactedContent != tt.want {
 				t.Errorf("redacted_content =\n%q\nwant\n%q", resp.RedactedContent, tt.want)
 			}
@@ -137,7 +78,7 @@ func TestRedactedContent(t *testing.T) {
 				t.Errorf("detected = %v, want %v", resp.Detected, wantDetected)
 			}
 			// The masked text must be clean when scanned again.
-			if again := scan(t, scanRequest{Content: resp.RedactedContent}); again.Detected {
+			if again := postScan(t, scanRequest{Content: resp.RedactedContent}); again.Detected {
 				t.Errorf("redacted content still has findings: %+v", again.Findings)
 			}
 		})
@@ -148,53 +89,17 @@ func TestRedactedContent(t *testing.T) {
 // detection.
 func TestAllowCommentIsIgnored(t *testing.T) {
 	for _, marker := range []string{"gitleaks:allow", "betterleaks:allow"} {
-		resp := scan(t, scanRequest{Content: "token = \"" + testSecret + "\" // " + marker})
+		resp := postScan(t, scanRequest{Content: "token = \"" + testSecret + "\" // " + marker})
 		if !resp.Detected || strings.Contains(resp.RedactedContent, testSecret) {
 			t.Errorf("%s suppressed detection: %q", marker, resp.RedactedContent)
 		}
 	}
 }
 
-func TestLocalSpan(t *testing.T) {
-	text := "ab\ncdef\n\nSECRET\nxyz"
-	starts := lineStarts(text)
-	tests := []struct {
-		name    string
-		pos     position
-		match   string
-		decoded bool
-		want    string
-		ok      bool
-	}{
-		{"single line", position{2, 2, 2, 3}, "de", false, "de", true},
-		{"multi line", position{1, 2, 2, 2}, "b\ncd", false, "b\ncd", true},
-		{"ends right after a line break", position{2, 3, 3, 0}, "ef\n", false, "ef\n", true},
-		// The library trims leading line breaks from the match but keeps the
-		// untrimmed start, so the range is shifted left of the match.
-		{"leading line break trimmed", position{2, 5, 3, 5}, "SECRET", false, "SECRET", true},
-		{"decoded range is taken as is", position{2, 1, 2, 4}, "not in text", true, "cdef", true},
-		{"line zero", position{0, 0, 0, 0}, "", false, "", false},
-		{"line out of range", position{9, 1, 9, 2}, "x", false, "", false},
-		{"past the end", position{5, 1, 5, 9}, "x", false, "", false},
-		{"empty", position{2, 2, 2, 1}, "", false, "", false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, ok := localSpan(text, starts, tt.pos, tt.match, tt.decoded)
-			if ok != tt.ok {
-				t.Fatalf("ok = %v, want %v", ok, tt.ok)
-			}
-			if ok && text[got.start:got.end] != tt.want {
-				t.Fatalf("span = %q, want %q", text[got.start:got.end], tt.want)
-			}
-		})
-	}
-}
-
 // redact:false exposes secrets in the findings but never in redacted_content.
 func TestRedactedContentWithUnredactedFindings(t *testing.T) {
 	content := "token = \"" + testSecret + "\""
-	resp := scan(t, scanRequest{Content: content, Redact: ptr(false)})
+	resp := postScan(t, scanRequest{Content: content, Redact: ptr(false)})
 	if len(resp.Findings) != 1 || resp.Findings[0].Secret != testSecret {
 		t.Fatalf("findings = %+v", resp.Findings)
 	}
@@ -214,12 +119,12 @@ func TestRedactIsDefault(t *testing.T) {
 // A long line is scanned in windows; a secret must be found exactly once and
 // at the right position wherever it falls relative to a window boundary.
 func TestSecretAcrossWindowBoundary(t *testing.T) {
-	const boundary = scanWindowBytes
-	filler := strings.Repeat("x ", scanWindowBytes) // one line, no newline
+	const boundary = scan.WindowBytes
+	filler := strings.Repeat("x ", scan.WindowBytes) // one line, no newline
 	for _, before := range []int{-len(testSecret) - 1, -len(testSecret), -39, -20, -1, 0, 1, 2} {
 		start := boundary + before
-		content := filler[:start] + testSecret + " " + filler[:scanWindowBytes]
-		resp := scan(t, scanRequest{Content: content, Redact: ptr(false)})
+		content := filler[:start] + testSecret + " " + filler[:scan.WindowBytes]
+		resp := postScan(t, scanRequest{Content: content, Redact: ptr(false)})
 		if len(resp.Findings) != 1 {
 			t.Errorf("offset %+d: %d findings, want 1: %+v", before, len(resp.Findings), resp.Findings)
 			continue
@@ -249,11 +154,11 @@ func TestPositionsInLargeContent(t *testing.T) {
 		b.WriteString(line + "\n")
 	}
 	content := b.String()
-	if len(content) < 4*scanWindowBytes {
+	if len(content) < 4*scan.WindowBytes {
 		t.Fatalf("content is only %d bytes", len(content))
 	}
 
-	resp := scan(t, scanRequest{Content: content, Redact: ptr(false)})
+	resp := postScan(t, scanRequest{Content: content, Redact: ptr(false)})
 	if len(resp.Findings) != len(wantLines) {
 		t.Fatalf("%d findings, want %d", len(resp.Findings), len(wantLines))
 	}
@@ -276,7 +181,7 @@ func TestPositionsInLargeContent(t *testing.T) {
 // Long lines used to be rejected; they are now scanned.
 func TestLongLineIsAccepted(t *testing.T) {
 	content := strings.Repeat("これは長い段落です。", 5000) + testSecret + strings.Repeat("。続き", 5000)
-	resp := scan(t, scanRequest{Content: content})
+	resp := postScan(t, scanRequest{Content: content})
 	if resp.Count != 1 || strings.Contains(resp.RedactedContent, testSecret) {
 		t.Fatalf("count = %d", resp.Count)
 	}
@@ -302,11 +207,11 @@ func TestRandomPlacement(t *testing.T) {
 		}
 		content := b.String()
 
-		resp := scan(t, scanRequest{Content: content, Redact: ptr(false)})
+		resp := postScan(t, scanRequest{Content: content, Redact: ptr(false)})
 		if len(resp.Findings) != len(offsets) {
 			t.Fatalf("round %d: %d findings, want %d", round, len(resp.Findings), len(offsets))
 		}
-		starts := lineStarts(content)
+		starts := scan.LineStarts(content)
 		for i, f := range resp.Findings {
 			if got := starts[f.StartLine-1] + f.StartColumn - 1; got != offsets[i] || at(content, f) != testSecret {
 				t.Fatalf("round %d: finding %d at offset %d, want %d", round, i, got, offsets[i])
@@ -315,31 +220,6 @@ func TestRandomPlacement(t *testing.T) {
 		if want := strings.ReplaceAll(content, testSecret, "[REDACTED:github-pat]"); resp.RedactedContent != want {
 			t.Fatalf("round %d: redacted_content differs from the content with secrets replaced", round)
 		}
-	}
-}
-
-func TestLiteralsFind(t *testing.T) {
-	lit := newLiterals(map[string]string{
-		"abcdefgh":     "r1",
-		"efghijkl":     "r2", // overlaps r1 from a later start
-		"abcdefghXYZW": "r3", // r1 is its prefix
-		"short":        "r4", // below the length limit
-	})
-	tests := map[string]string{
-		"abcdefghijkl":         "REDACTED",
-		"<abcdefgh>":           "<REDACTED>",
-		"abcdefghXYZW tail":    "REDACTED tail",
-		"x abcdefghXY efghijk": "x REDACTEDXY efghijk",
-		"short stays":          "short stays",
-		"":                     "",
-	}
-	for in, want := range tests {
-		if got := lit.redact(in); got != want {
-			t.Errorf("redact(%q) = %q, want %q", in, got, want)
-		}
-	}
-	if got := (*literals)(nil).redact("abcdefgh"); got != "abcdefgh" {
-		t.Errorf("nil literals changed the text: %q", got)
 	}
 }
 
@@ -352,7 +232,7 @@ func TestComponentFoundOnlyInLaterWindow(t *testing.T) {
 	copy(content[50000:], `ALGOLIA_API_KEY = "k9v2m7r4z8x1w6b3`+`h5j0a2e9d4q7t1y8"`)
 	copy(content[70000:], `ALGOLIA_APP_ID = "`+secondID+`"`)
 
-	resp := scan(t, scanRequest{Content: string(content)})
+	resp := postScan(t, scanRequest{Content: string(content)})
 	for _, id := range []string{firstID, secondID} {
 		if strings.Contains(resp.RedactedContent, id) {
 			t.Errorf("component %s is not masked", id)
@@ -367,7 +247,7 @@ func TestLiteralMaskingOfPrefixSecrets(t *testing.T) {
 	content := "postgres://svc:" + short + "@db.prod.acme-corp.io/app\n" +
 		"postgres://svc:" + long + "@db.prod.acme-corp.io/app\n" +
 		"copied value: " + long
-	resp := scan(t, scanRequest{Content: content})
+	resp := postScan(t, scanRequest{Content: content})
 	if resp.Count != 2 {
 		t.Fatalf("count = %d, want 2", resp.Count)
 	}
@@ -379,7 +259,7 @@ func TestLiteralMaskingOfPrefixSecrets(t *testing.T) {
 // A secret that is part of a rule name must not come back through the
 // placeholder, and placeholders must not be masked again.
 func TestSecretInsidePlaceholderLabel(t *testing.T) {
-	resp := scan(t, scanRequest{Content: "postgres://svc:credential@db.prod.acme-corp.io/app"})
+	resp := postScan(t, scanRequest{Content: "postgres://svc:credential@db.prod.acme-corp.io/app"})
 	if !resp.Detected {
 		t.Skip("rule no longer reports this password")
 	}
@@ -404,65 +284,5 @@ func TestRedactMasksEverySecretInPath(t *testing.T) {
 		if strings.Contains(rec.Body.String(), secret) {
 			t.Errorf("response contains a detected secret: %s", rec.Body.String())
 		}
-	}
-}
-
-// Overlapping secrets of many lengths must not make the literal search return
-// a match per secret per position: the matches are merged as they are found.
-func TestLiteralsFindIsBoundedByText(t *testing.T) {
-	const period = "a1B2c3D4e5F6g7H8i9J0"
-	text := strings.Repeat(period, 400)
-	secrets := make(map[string]string)
-	for phase := range len(period) {
-		for n := minLiteralSecretBytes; n <= 200; n++ {
-			secrets[text[phase:phase+n]] = "r"
-		}
-	}
-	lit := newLiterals(secrets)
-	masks := lit.find(text)
-	if len(masks) > len(text)/minLiteralSecretBytes {
-		t.Fatalf("find returned %d masks for %d bytes", len(masks), len(text))
-	}
-	if got := lit.redact(text); got != redacted {
-		t.Fatalf("redact = %.40q, want %q", got, redacted)
-	}
-}
-
-// Merged matches keep the rule of the earliest, then longest, secret, and
-// matches that only touch stay apart.
-func TestLiteralsFindMerges(t *testing.T) {
-	lit := newLiterals(map[string]string{
-		"abcdefgh":     "r1",
-		"efghijkl":     "r2",
-		"abcdefghXYZW": "r3",
-		"mnopqrst":     "r4",
-	})
-	got := lit.find("abcdefghijkl mnopqrstabcdefghXYZW")
-	want := []mask{
-		{span: span{0, 12}, rule: "r1", leadEnd: 8},
-		{span: span{13, 21}, rule: "r4", leadEnd: 21},
-		{span: span{21, 33}, rule: "r3", leadEnd: 33},
-	}
-	if len(got) != len(want) {
-		t.Fatalf("find = %+v, want %+v", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("mask %d = %+v, want %+v", i, got[i], want[i])
-		}
-	}
-}
-
-// Merging literal matches must not change which rule names the placeholder:
-// the earliest, then widest, match of all, as without the merge.
-func TestLiteralMergeKeepsRulePriority(t *testing.T) {
-	content := "abcdefghijkl tail"
-	res := scanResult{
-		masks:   []mask{{span: span{0, 10}, rule: "direct"}},
-		secrets: map[string]string{"abcdefgh": "short", "efghijkl": "later"},
-	}
-	got, _ := redactContentSpans(content, res, newLiterals(res.secrets))
-	if want := "[REDACTED:direct] tail"; got != want {
-		t.Errorf("redacted = %q, want %q", got, want)
 	}
 }

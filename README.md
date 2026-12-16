@@ -7,8 +7,8 @@
 ## 起動
 
 ```sh
-go run .                       # 127.0.0.1:8080 で待ち受け
-go run . -addr 127.0.0.1:9000  # アドレス変更
+go run ./cmd/betterleaks-server                       # 127.0.0.1:8080 で待ち受け
+go run ./cmd/betterleaks-server -addr 127.0.0.1:9000  # アドレス変更
 ```
 
 | 設定 | 既定値 | 説明 |
@@ -243,6 +243,15 @@ plugins:
 - `path` はパス依存のルールや許可リストの判定に使われるため、検出結果に影響する。信頼できない送信者が指定した `path` をそのまま渡さない。
 
 ## 開発
+
+| ディレクトリ | 内容 |
+| --- | --- |
+| `cmd/betterleaks-server/` | コマンドの起動（フラグと環境変数の読み込み） |
+| `internal/server/` | HTTP API（`/v1/scan`、JSON-RPC、Host / Origin の検証、同時実行数の制限） |
+| `internal/scan/` | betterleaks によるシークレットの検出とマスク |
+| `internal/pii/` | PII のカテゴリと、PII 検出サービスのクライアント |
+| `presidio/` | PII 検出サービス（Python） |
+| `e2e/` | コンテナで起動したサーバーに対するテスト |
 
 ```sh
 go test -race ./...

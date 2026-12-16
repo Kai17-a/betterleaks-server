@@ -16,7 +16,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -mod=readonly -trimpath -buildvcs=false -ldflags="-s -w" \
-    -o /out/betterleaks-server .
+    -o /out/betterleaks-server ./cmd/betterleaks-server
 
 FROM gcr.io/distroless/static-debian13:nonroot
 COPY --from=build /out/betterleaks-server /usr/local/bin/betterleaks-server

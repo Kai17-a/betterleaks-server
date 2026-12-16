@@ -10,6 +10,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/betterleaks/betterleaks/report"
+
+	"betterleaks-server/internal/scan"
 )
 
 // rpcTestResponse mirrors the JSON-RPC response with the id kept raw so tests
@@ -104,7 +106,7 @@ func TestSanitizePrompt(t *testing.T) {
 	if a.Start != start || a.End != start+len(testSecret) {
 		t.Errorf("start, end = %d, %d, want %d, %d (code points)", a.Start, a.End, start, start+len(testSecret))
 	}
-	if a.OriginalText != redacted || a.RedactText != "[REDACTED:github-pat]" || a.EntityType == "" {
+	if a.OriginalText != scan.Redacted || a.RedactText != "[REDACTED:github-pat]" || a.EntityType == "" {
 		t.Errorf("analyzer result = %+v", a)
 	}
 
@@ -124,7 +126,7 @@ func TestSanitizePrompt(t *testing.T) {
 // redacted_content, including repeated secrets and window boundaries.
 func TestSanitizePromptMatchesRedactedContent(t *testing.T) {
 	password := "Xk9vQ2mLp7" + "Rt4Zs8"
-	across := strings.Repeat("a", scanWindowBytes-10) + "\ntoken = \"" + testSecret + "\"\n"
+	across := strings.Repeat("a", scan.WindowBytes-10) + "\ntoken = \"" + testSecret + "\"\n"
 	contents := []string{
 		testSecret + " and again " + testSecret,
 		"postgres://svc_app:" + password + "@db.prod.acme-corp.io:5432/app\nつまり " + password + " が漏れています",
@@ -136,7 +138,7 @@ func TestSanitizePromptMatchesRedactedContent(t *testing.T) {
 		t.Fatalf("no result: %+v", resp.Error)
 	}
 	for i, c := range contents {
-		want := scan(t, scanRequest{Content: c}).RedactedContent
+		want := postScan(t, scanRequest{Content: c}).RedactedContent
 		got := resp.Result.Text[i]
 		if got.SanitizedText != want {
 			t.Errorf("message %d: sanitized_text =\n%.200q\nwant\n%.200q", i+1, got.SanitizedText, want)
