@@ -35,7 +35,7 @@ services:
       # - -pii-categories=url       # URL（domain と同じ）
       # - -pii-categories=domain    # ドメイン（url と同じ）
       # - -pii-categories=custom    # pii.yaml で追加した種別（下記）
-    # Custom PII patterns (README の「独自の個人情報パターン」): mount the same
+    # Custom PII patterns (docs/PII.md の「独自の個人情報パターン」): mount the same
     # file here and in the pii service, then restart both.
     # volumes:
     #   - ./pii.yaml:/config/pii.yaml:ro
