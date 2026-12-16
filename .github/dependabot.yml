@@ -1,0 +1,22 @@
+# Watches only the two libraries this server is built around: betterleaks
+# (secret detection) and presidio-analyzer (PII detection). Other
+# dependencies are left out on purpose.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    allow:
+      - dependency-name: github.com/betterleaks/betterleaks
+    commit-message:
+      prefix: build(deps)
+
+  - package-ecosystem: pip
+    directory: /presidio
+    schedule:
+      interval: weekly
+    allow:
+      - dependency-name: presidio-analyzer
+    commit-message:
+      prefix: build(deps)
