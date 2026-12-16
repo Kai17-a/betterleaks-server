@@ -164,10 +164,12 @@ func (h *handler) jsonrpc(w http.ResponseWriter, r *http.Request) {
 	var entities []string
 	if h.pii != nil {
 		if params.Anonymize == nil {
-			entities = allPIIEntities()
+			entities = slices.Clone(h.piiRPCDefault)
 		} else {
 			// Lenient: the categories come from Kong's configuration.
+			// Those outside Options.PIICategories are dropped.
 			entities, _ = entitiesFor(*params.Anonymize, false)
+			entities = h.limitPII(entities)
 		}
 	}
 

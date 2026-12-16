@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -19,10 +20,11 @@ import (
 )
 
 const (
-	defaultAddr     = "127.0.0.1:8080"
-	addrEnv         = "BETTERLEAKS_SERVER_ADDR"
-	piiURLEnv       = "BETTERLEAKS_SERVER_PII_URL"
-	shutdownTimeout = 10 * time.Second
+	defaultAddr      = "127.0.0.1:8080"
+	addrEnv          = "BETTERLEAKS_SERVER_ADDR"
+	piiURLEnv        = "BETTERLEAKS_SERVER_PII_URL"
+	piiCategoriesEnv = "BETTERLEAKS_SERVER_PII_CATEGORIES"
+	shutdownTimeout  = 10 * time.Second
 )
 
 func main() {
@@ -45,6 +47,8 @@ func run(logger *slog.Logger) error {
 	scanTimeout := flag.Duration("scan-timeout", server.DefaultScanTimeout, "time limit for a single scan, including time spent waiting for a slot")
 	allowedHostsFlag := flag.String("allowed-hosts", "", "comma-separated extra host names or IPs accepted in the Host and Origin headers (localhost and loopback IPs are always accepted)")
 	piiURL := flag.String("pii-url", os.Getenv(piiURLEnv), "base URL of the PII service (presidio directory) to also mask personal data; empty disables it (env "+piiURLEnv+")")
+	piiCategoriesFlag := &listFlag{values: splitList(os.Getenv(piiCategoriesEnv))}
+	flag.Var(piiCategoriesFlag, "pii-categories", "comma-separated PII categories to mask (general, phone, email, creditcard, crypto, date, ip, nrp, url, domain, bank, nationalid, or all), repeatable; requests can select only these, and get these when they name none; unset means the built-in defaults (env "+piiCategoriesEnv+")")
 	flag.Parse()
 
 	var pii server.PIIAnalyzer
@@ -55,6 +59,15 @@ func run(logger *slog.Logger) error {
 		}
 		pii = a
 	}
+	piiCategories := piiCategoriesFlag.values
+	if len(piiCategories) > 0 {
+		if pii == nil {
+			return errors.New("-pii-categories requires -pii-url")
+		}
+		if err := server.CheckPIICategories(piiCategories); err != nil {
+			return fmt.Errorf("-pii-categories: %w", err)
+		}
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -64,12 +77,7 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 
-	var allowedHosts []string
-	for h := range strings.SplitSeq(*allowedHostsFlag, ",") {
-		if h = strings.TrimSpace(h); h != "" {
-			allowedHosts = append(allowedHosts, h)
-		}
-	}
+	allowedHosts := splitList(*allowedHostsFlag)
 	if !isLoopback(*addr) {
 		logger.Warn("listening on a non-loopback address; the API has no authentication", "addr", *addr)
 		// A specific bind address is reachable under that name; a wildcard
@@ -93,6 +101,7 @@ func run(logger *slog.Logger) error {
 			AllowedHosts:       allowedHosts,
 			Logger:             logger,
 			PII:                pii,
+			PIICategories:      piiCategories,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
@@ -102,7 +111,7 @@ func run(logger *slog.Logger) error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		logger.Info("listening", "addr", *addr, "rules", len(scanner.Rules()), "pii", pii != nil)
+		logger.Info("listening", "addr", *addr, "rules", len(scanner.Rules()), "pii", pii != nil, "pii_categories", piiCategories)
 		errCh <- srv.ListenAndServe()
 	}()
 
@@ -134,4 +143,32 @@ func isLoopback(addr string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+// splitList splits a comma-separated list, dropping blank entries.
+func splitList(s string) []string {
+	var out []string
+	for v := range strings.SplitSeq(s, ",") {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// listFlag is a comma-separated list flag that may be repeated. Its first
+// use on the command line replaces the default from the environment.
+type listFlag struct {
+	values []string
+	set    bool
+}
+
+func (f *listFlag) String() string { return strings.Join(f.values, ",") }
+
+func (f *listFlag) Set(v string) error {
+	if !f.set {
+		f.values, f.set = nil, true
+	}
+	f.values = append(f.values, splitList(v)...)
+	return nil
 }

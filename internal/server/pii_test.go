@@ -406,3 +406,96 @@ func must[T any](v T, err error) T {
 	}
 	return v
 }
+
+func newPIIHandlerWithCategories(t *testing.T, pii PIIAnalyzer, categories []string) http.Handler {
+	t.Helper()
+	if err := CheckPIICategories(categories); err != nil {
+		t.Fatal(err)
+	}
+	return newRealHandler(t, Options{PII: pii, PIICategories: categories})
+}
+
+func TestCheckPIICategories(t *testing.T) {
+	for _, ok := range [][]string{{"email"}, {"general", "phone"}, {"all"}} {
+		if err := CheckPIICategories(ok); err != nil {
+			t.Errorf("CheckPIICategories(%q) = %v", ok, err)
+		}
+	}
+	for _, bad := range [][]string{{}, {"emial"}, {"email", "credentials"}, {""}} {
+		if err := CheckPIICategories(bad); err == nil {
+			t.Errorf("CheckPIICategories(%q) = nil, want an error", bad)
+		}
+	}
+}
+
+func TestPIICategoriesOptionIsTheDefault(t *testing.T) {
+	pii := &fakePII{values: testPII}
+	h := newPIIHandlerWithCategories(t, pii, []string{"email", "phone"})
+	want := []string{"EMAIL_ADDRESS", "PHONE_NUMBER"}
+
+	resp := scanPII(t, h, `{"content":"山田太郎 taro@example.com"}`)
+	if resp.RedactedContent != "山田太郎 [REDACTED:EMAIL_ADDRESS]" {
+		t.Errorf("redacted_content = %q", resp.RedactedContent)
+	}
+	if got := pii.lastCall(t); !slices.Equal(got, want) {
+		t.Errorf("scan entities = %v, want %v", got, want)
+	}
+
+	if r := rpc(t, h, sanitizeBodyAnonymize(t, nil, "山田太郎です")); r.Result == nil {
+		t.Fatalf("error: %+v", r.Error)
+	}
+	if got := pii.lastCall(t); !slices.Equal(got, want) {
+		t.Errorf("sanitize entities = %v, want %v", got, want)
+	}
+}
+
+func TestPIICategoriesOptionIsTheLimit(t *testing.T) {
+	pii := &fakePII{values: testPII}
+	h := newPIIHandlerWithCategories(t, pii, []string{"email", "url"})
+
+	// /v1/scan rejects a category outside the limit instead of silently not
+	// masking it.
+	rec := do(h, http.MethodPost, "/v1/scan", "application/json", `{"content":"x","pii_categories":["email","phone"]}`)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "phone") {
+		t.Errorf("status = %d, body = %s; want 400 naming phone", rec.Code, rec.Body)
+	}
+	scanPII(t, h, `{"content":"x","pii_categories":["all"]}`)
+	if got := pii.lastCall(t); !slices.Equal(got, []string{"EMAIL_ADDRESS", "URL"}) {
+		t.Errorf("all: entities = %v", got)
+	}
+	// domain has the same entity as url.
+	scanPII(t, h, `{"content":"x","pii_categories":["domain"]}`)
+	if got := pii.lastCall(t); !slices.Equal(got, []string{"URL"}) {
+		t.Errorf("domain: entities = %v", got)
+	}
+
+	// JSON-RPC takes Kong's categories leniently and keeps those allowed.
+	tests := []struct {
+		name      string
+		anonymize any
+		want      []string // nil means no call
+	}{
+		{"all", []string{"all"}, []string{"EMAIL_ADDRESS", "URL"}},
+		{"some allowed", []string{"email", "phone"}, []string{"EMAIL_ADDRESS"}},
+		{"none allowed", []string{"phone", "credentials"}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pii := &fakePII{values: testPII}
+			h := newPIIHandlerWithCategories(t, pii, []string{"email", "url"})
+			resp := rpc(t, h, sanitizeBodyAnonymize(t, tt.anonymize, "山田太郎です"))
+			if resp.Result == nil {
+				t.Fatalf("error: %+v", resp.Error)
+			}
+			if tt.want == nil {
+				if len(pii.calls) != 0 {
+					t.Errorf("PII analyzer called with %v", pii.calls)
+				}
+				return
+			}
+			if got := pii.lastCall(t); !slices.Equal(got, tt.want) {
+				t.Errorf("entities = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

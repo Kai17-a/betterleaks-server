@@ -20,6 +20,7 @@ go run . -addr 127.0.0.1:9000  # アドレス変更
 | `-scan-timeout` | `30s` | 1 回のスキャンの制限時間（待機時間を含む） |
 | `-allowed-hosts` | なし | `Host` / `Origin` で追加で受け付けるホスト名や IP（カンマ区切り） |
 | `-pii-url` / `BETTERLEAKS_SERVER_PII_URL` | なし | PII 検出サービスのベース URL（例: `http://pii:3000`）。指定すると個人情報もマスクする（フラグが優先） |
+| `-pii-categories` / `BETTERLEAKS_SERVER_PII_CATEGORIES` | なし | マスクする個人情報のカテゴリをカンマ区切りで指定する（例: `general,phone,email`、`all`）。リクエストはこの中からしか選べず、指定のないリクエストにはこのカテゴリを使う。フラグは繰り返し指定でき、指定するとこの環境変数より優先する。`-pii-url` が必要 |
 
 認証はないため、ループバック以外にバインドすると警告ログを出す。
 
@@ -91,6 +92,7 @@ curl -s -X POST http://127.0.0.1:8080/v1/scan \
 | `url`、`domain` | `URL` | パターン |
 
 - `POST /v1/scan` は既定で `date`、`nrp`、`url` 以外をマスクする。リクエストの `pii_categories` で変えられる。
+- `-pii-categories` を指定すると、両方のエンドポイントの既定と上限がそのカテゴリになる。`/v1/scan` で範囲外のカテゴリを指定すると 400、JSON-RPC の `anonymize` の範囲外のカテゴリは無視する。`compose.yaml` では `all` を有効にし、ほかのカテゴリを 1 行ずつコメントアウトして書いてある。絞るときは `all` をコメントアウトし、マスクするカテゴリの行を有効にする。
 - JSON-RPC（Kong ai-sanitizer）は `params.anonymize` に従う。`credentials` を指定したかどうかにかかわらず、シークレットは常にマスクする。
 - PII サービスに接続できない、エラーを返す、制限時間を超えた場合は、本文を返さずにエラーにする（`/v1/scan` は 503、JSON-RPC は `-32000`）。個人情報を対象にしないリクエスト（`pii_categories: []` や `anonymize: ["credentials"]`）は PII サービスを呼ばない。
 - 個人情報とシークレットの範囲が重なった場合は 1 つの目印にまとめ、シークレットのルール ID を名前に使う。NER がトークンを人名と誤認することがあるため。
@@ -194,7 +196,7 @@ curl -s -X POST http://127.0.0.1:8080/v1/scan \
 
 | ステータス | 条件 |
 | --- | --- |
-| 400 | 不正な JSON、未知のフィールド、`content` が空、`path` が不正、`pii_categories` が不正、PII 検出が無効なのに `pii_categories` を指定 |
+| 400 | 不正な JSON、未知のフィールド、`content` が空、`path` が不正、`pii_categories` が不正またはサーバーの `-pii-categories` の範囲外、PII 検出が無効なのに `pii_categories` を指定 |
 | 403 | `Host` または `Origin` が許可されていない |
 | 413 | ボディが上限超過 |
 | 415 | `Content-Type` が `application/json` でない |

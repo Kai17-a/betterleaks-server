@@ -8,7 +8,29 @@ services:
   betterleaks-server:
     build: .
     image: betterleaks-server:local
-    command: ["-allowed-hosts", "betterleaks-server", "-pii-url", "http://pii:3000"]
+    command:
+      - -allowed-hosts=betterleaks-server
+      - -pii-url=http://pii:3000
+      # PII categories to mask. Requests can select only these, and get these
+      # when they name none. To narrow them, comment out "all" and uncomment
+      # the categories to mask; while "all" is on, the other lines have no
+      # effect. Comment out every line for the built-in defaults (POST
+      # /v1/scan: all but date, nrp, url and domain; JSON-RPC: all).
+      # Credentials are always masked. The same list can be given as one
+      # comma-separated value in BETTERLEAKS_SERVER_PII_CATEGORIES.
+      - -pii-categories=all         # すべて
+      # - -pii-categories=general   # 氏名、地名・住所、組織名、郵便番号
+      # - -pii-categories=phone     # 電話番号
+      # - -pii-categories=email     # メールアドレス
+      # - -pii-categories=creditcard  # クレジットカード番号
+      # - -pii-categories=crypto    # 暗号資産のアドレス
+      # - -pii-categories=ip        # IP アドレス
+      # - -pii-categories=bank      # 国際銀行口座番号（IBAN）
+      # - -pii-categories=nationalid  # マイナンバー
+      # - -pii-categories=date      # 日付・時刻
+      # - -pii-categories=nrp       # 国籍・宗教・政治的な立場
+      # - -pii-categories=url       # URL（domain と同じ）
+      # - -pii-categories=domain    # ドメイン（url と同じ）
     ports:
       - "127.0.0.1:8080:8080"
     networks: [default, pii]

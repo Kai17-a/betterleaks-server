@@ -191,6 +191,7 @@ curl -s -X POST http://127.0.0.1:8080/v1/scan \
 | `all` | 上のすべて | |
 
 - `POST /v1/scan` で `pii_categories` を省略すると、`date`、`nrp`、`url`（`domain`）以外のカテゴリをマスクする。`[]` を指定すると個人情報は対象にせず、PII サービスも呼ばない。未知のカテゴリ名は 400。
+- サーバーを `-pii-categories`（環境変数 `BETTERLEAKS_SERVER_PII_CATEGORIES`）付きで起動した場合、そのカテゴリが両方のエンドポイントの既定と上限になる。`pii_categories` で範囲外のカテゴリを指定すると 400、`["all"]` は範囲内のすべてを意味する。JSON-RPC の `anonymize` は、範囲外のカテゴリを無視する。
 - PII 検出が無効なサーバーでは、`pii_findings` は常に `[]` になる。
 - PII サービスが使えない場合は 503（`PII analysis failed`）を返し、マスクしていない本文は返さない。
 - 個人情報の検出は確率的な判定のため、見逃しも誤検出もある。英語の文章での精度は確かめていない。入力と出力の例は [EXAMPLES.md](EXAMPLES.md) にある。
@@ -379,6 +380,7 @@ HTTP ステータスは常に 200（`Host` / `Origin` の検証による 403 を
 | 400 | `content is required` | `content` がない、または空文字 | 不可 |
 | 400 | `path must name a file` | `path` が `.` に正規化される | 不可 |
 | 400 | `unknown PII category "<名前>"` | `pii_categories` に未知のカテゴリがある | 不可 |
+| 400 | `PII category "<名前>" is not enabled on this server` | `pii_categories` に、サーバーの `-pii-categories` の範囲外のカテゴリがある | 不可 |
 | 400 | `pii_categories requires PII detection, which is not enabled` | PII 検出が無効なサーバーに `pii_categories` を指定した | 不可 |
 | 403 | `host not allowed` | `Host` が許可されていない | 不可 |
 | 403 | `origin not allowed` | `Origin` が許可されていない | 不可 |

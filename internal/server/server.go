@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -111,6 +112,11 @@ type Options struct {
 	Logger *slog.Logger
 	// PII, when set, also finds personal data. Its failure fails the scan.
 	PII PIIAnalyzer
+	// PIICategories, when set, are the only PII categories masked, and the
+	// ones masked when a request names none. Nil means every category, with
+	// defaultScanCategories as the default of POST /v1/scan. Check it with
+	// CheckPIICategories.
+	PIICategories []string
 }
 
 type handler struct {
@@ -124,6 +130,12 @@ type handler struct {
 	allowedHosts map[string]struct{}
 	logger       *slog.Logger
 	pii          PIIAnalyzer
+	// piiAllowed holds the entity types of Options.PIICategories, nil for
+	// all. piiScanDefault and piiRPCDefault are masked when a request names
+	// no categories.
+	piiAllowed     []string
+	piiScanDefault []string
+	piiRPCDefault  []string
 }
 
 // New returns the API handler.
@@ -139,6 +151,15 @@ func newHandler(scanner Scanner, opts Options) *handler {
 		allowedHosts: make(map[string]struct{}, len(opts.AllowedHosts)),
 		logger:       opts.Logger,
 		pii:          opts.PII,
+	}
+	if opts.PIICategories != nil {
+		// Checked by CheckPIICategories; an unknown name selects nothing.
+		h.piiAllowed, _ = entitiesFor(opts.PIICategories, false)
+		h.piiScanDefault = h.piiAllowed
+		h.piiRPCDefault = h.piiAllowed
+	} else {
+		h.piiScanDefault, _ = entitiesFor(defaultScanCategories, true)
+		h.piiRPCDefault = allPIIEntities()
 	}
 	if h.maxBodyBytes <= 0 {
 		h.maxBodyBytes = DefaultMaxBodyBytes
@@ -280,12 +301,16 @@ func (h *handler) scan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "pii_categories requires PII detection, which is not enabled")
 		return
 	case req.PIICategories != nil:
-		if entities, err = entitiesFor(*req.PIICategories, true); err != nil {
+		if entities, err = entitiesFor(*req.PIICategories, true); err == nil {
+			err = h.checkPIIAllowed(*req.PIICategories)
+		}
+		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		entities = h.limitPII(entities)
 	case h.pii != nil:
-		entities, _ = entitiesFor(defaultScanCategories, true)
+		entities = slices.Clone(h.piiScanDefault)
 	}
 
 	// Join the queue only once the request is fully read and validated: a

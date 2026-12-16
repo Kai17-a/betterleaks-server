@@ -108,6 +108,47 @@ func entitiesFor(categories []string, strict bool) ([]string, error) {
 	return slices.Compact(out), nil
 }
 
+// CheckPIICategories reports whether categories is a valid
+// Options.PIICategories.
+func CheckPIICategories(categories []string) error {
+	if len(categories) == 0 {
+		return errors.New("no PII categories")
+	}
+	for _, c := range categories {
+		if c != categoryAll && piiCategories[c] == nil {
+			return fmt.Errorf("unknown PII category %q", c)
+		}
+	}
+	return nil
+}
+
+// limitPII keeps the entity types allowed by Options.PIICategories.
+func (h *handler) limitPII(entities []string) []string {
+	if h.piiAllowed == nil {
+		return entities
+	}
+	return slices.DeleteFunc(entities, func(e string) bool { return !slices.Contains(h.piiAllowed, e) })
+}
+
+// checkPIIAllowed reports a requested category outside
+// Options.PIICategories. "all" means every allowed category.
+func (h *handler) checkPIIAllowed(categories []string) error {
+	if h.piiAllowed == nil {
+		return nil
+	}
+	for _, c := range categories {
+		if c == categoryAll || c == categoryAllAndCredentials {
+			continue
+		}
+		for _, e := range piiCategories[c] {
+			if !slices.Contains(h.piiAllowed, e) {
+				return fmt.Errorf("PII category %q is not enabled on this server", c)
+			}
+		}
+	}
+	return nil
+}
+
 // categoryOf names the category reported for an entity type.
 func categoryOf(entity string) string {
 	if entity == "URL" {
