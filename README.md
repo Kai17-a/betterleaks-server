@@ -13,17 +13,55 @@
 
 ## すぐに試す
 
-シークレットと個人情報の両方をマスクする構成で起動する。
+### Docker Compose でシークレットと個人情報をマスクする
+
+空のディレクトリに以下の内容を `compose.yaml` として保存する。betterleaks-server は GitHub Container Registry（GHCR）のイメージを使う。PII サービスは初回起動時に GitHub からソースを取得してビルドするため、起動まで数分かかる。
+
+```yaml
+services:
+  betterleaks-server:
+    image: ghcr.io/kai17-a/betterleaks-server:main
+    command:
+      - -allowed-hosts=betterleaks-server
+      - -pii-url=http://pii:3000
+      - -pii-categories=all
+    ports:
+      - "127.0.0.1:8080:8080"
+    networks: [default, pii]
+    depends_on:
+      pii:
+        condition: service_healthy
+    restart: unless-stopped
+
+  pii:
+    build: https://github.com/Kai17-a/betterleaks-server.git#main:presidio
+    networks: [pii]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3000/health')"]
+      interval: 10s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+    restart: unless-stopped
+
+networks:
+  pii:
+    internal: true
+```
+
+保存したディレクトリで起動し、サンプルの氏名と電話番号がマスクされることを確認する。
 
 ```sh
-docker compose up --build
+docker compose up -d
 curl -s -X POST http://127.0.0.1:8080/v1/scan \
   -H 'Content-Type: application/json' \
   -d '{"content":"山田太郎です。電話は090-1234-5678"}'
 # => "redacted_content":"[REDACTED:PERSON]です。電話は[REDACTED:PHONE_NUMBER]"
 ```
 
-シークレットだけを検出する場合は、Go で直接起動できる。
+リポジトリをクローン済みの場合は、ルートの [compose.yaml](compose.yaml) を使って `docker compose up -d --build` で両サービスをローカルビルドできる。
+
+### Go でシークレットだけを検出する
 
 ```sh
 go run ./cmd/betterleaks-server   # 127.0.0.1:8080 で待ち受け
